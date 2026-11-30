@@ -136,6 +136,12 @@ type Config struct {
 	// field set this gate checks.
 	RejectDangerousSnippets bool `mapstructure:"reject_dangerous_snippets"`
 
+	// RejectCustomSoftwareSources refuses every custom package repository
+	// and every external package a software policy sends (ND-07), whoever
+	// approved it. Default false, which is the behaviour before the setting
+	// existed, so nothing is grandfathered.
+	RejectCustomSoftwareSources bool `mapstructure:"reject_custom_software_sources"`
+
 	// OPNsense API credentials (for SYNC_API/PULL_API)
 	APIKey         string `mapstructure:"api_key"`
 	APISecret      string `mapstructure:"api_secret"`
@@ -217,6 +223,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("log_level", "INFO")
 	v.SetDefault("test_mode", false)
 	v.SetDefault("reject_dangerous_snippets", true)
+	v.SetDefault("reject_custom_software_sources", false)
 	v.SetDefault("enabled", false)
 	v.SetDefault("opnsense_api_url", "https://127.0.0.1/api")
 	v.SetDefault("pathfinder_host", "https://pathfinder.netdefense.io")

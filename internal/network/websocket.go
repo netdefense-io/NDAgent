@@ -56,12 +56,34 @@ type AuthMessage struct {
 	// DeviceKid is the hex kid of the on-disk key; the broker compares it
 	// with the bound one. Omitted when the key cannot be loaded.
 	DeviceKid string `json:"device_kid,omitempty"`
+	// Proof asks the broker for the device-key challenge. Sent whenever the
+	// key loads; an older broker ignores it and answers "authenticated".
+	Proof string `json:"proof,omitempty"`
+}
+
+// hubProofVersion is the device-key proof this agent answers, and
+// hubNonceSize the only nonce length it signs: a fixed length keeps the signed
+// message's framing unambiguous.
+const (
+	hubProofVersion = "v1"
+	hubNonceSize    = 32
+)
+
+// keyMismatchHint is shown when the broker reports a key mismatch without a
+// message of its own.
+const keyMismatchHint = "device key changed - rebind required"
+
+// authProofMessage answers the broker's challenge.
+type authProofMessage struct {
+	Type string `json:"type"`
+	Sig  string `json:"sig"`
 }
 
 // AuthResponse from server. KeyState and Message are absent from older
 // brokers and from replies to an auth without a kid.
 type AuthResponse struct {
 	Status   string `json:"status"`
+	Nonce    string `json:"nonce,omitempty"`
 	Error    string `json:"error,omitempty"`
 	KeyState any    `json:"key_state,omitempty"`
 	Message  any    `json:"message,omitempty"`
@@ -515,8 +537,10 @@ func (w *WebSocketClient) authenticate(ctx context.Context) error {
 		Version:    version.Version,
 		Facts:      deviceFacts,
 	}
-	if _, kid, err := w.devicePrivkey(); err == nil {
+	priv, kid, keyErr := w.devicePrivkey()
+	if keyErr == nil {
 		authMsg.DeviceKid = hex.EncodeToString(kid)
+		authMsg.Proof = hubProofVersion
 	}
 
 	log.Infow("Sending authentication message",
@@ -544,7 +568,44 @@ func (w *WebSocketClient) authenticate(ctx context.Context) error {
 		return fmt.Errorf("failed to parse auth response: %w", err)
 	}
 
+	if authResp.Status == "challenge" && keyErr != nil {
+		return fmt.Errorf("unexpected auth challenge: no device key to answer it")
+	}
+	if authResp.Status == "challenge" {
+		nonce, err := base64.StdEncoding.DecodeString(authResp.Nonce)
+		if err != nil || len(nonce) != hubNonceSize {
+			return fmt.Errorf("malformed auth challenge")
+		}
+		signed := signing.HubAuthMessage(nonce, w.cfg.DeviceUUID, hubHost(w.cfg.ServerHost))
+		if err := w.SendJSON(authProofMessage{
+			Type: "auth_proof",
+			Sig:  base64.StdEncoding.EncodeToString(ed25519.Sign(priv, signed)),
+		}); err != nil {
+			return fmt.Errorf("failed to send auth proof: %w", err)
+		}
+		if _, message, err = w.conn.ReadMessage(); err != nil {
+			return fmt.Errorf("failed to read auth response: %w", err)
+		}
+		authResp = AuthResponse{}
+		if err := json.Unmarshal(message, &authResp); err != nil {
+			return fmt.Errorf("failed to parse auth response: %w", err)
+		}
+	}
+
 	if authResp.Status != "authenticated" {
+		state, msg := authResp.keyVerdict()
+		if state == KeyStateMismatch {
+			if msg == "" {
+				msg = keyMismatchHint
+			}
+			log.Errorw("The broker refused this device: its key is not the one bound to the device",
+				"device_uuid", w.cfg.DeviceUUID,
+				"device_kid", authMsg.DeviceKid,
+				"message", msg,
+			)
+			w.markStatus(func(sw *status.Writer) error { return sw.SetKeyState(KeyStateMismatch, msg) })
+			return fmt.Errorf("authentication rejected: device key mismatch")
+		}
 		w.markStatus(func(sw *status.Writer) error { return sw.SetKeyState("", "") })
 		return fmt.Errorf("authentication rejected: %s", authResp.Error)
 	}
@@ -552,7 +613,7 @@ func (w *WebSocketClient) authenticate(ctx context.Context) error {
 	keyState, msg := authResp.keyVerdict()
 	if keyState == KeyStateMismatch {
 		if msg == "" {
-			msg = "device key changed - rebind required"
+			msg = keyMismatchHint
 		}
 		log.Errorw("Device key does not match the one bound to this device; task responses will be rejected until it is rebound",
 			"device_uuid", w.cfg.DeviceUUID,
@@ -1037,6 +1098,12 @@ func (w *WebSocketClient) RejectDangerousSnippets() bool {
 	return w.cfg.RejectDangerousSnippets
 }
 
+// RejectCustomSoftwareSources returns whether this device refuses every
+// custom package repository and external package (default false).
+func (w *WebSocketClient) RejectCustomSoftwareSources() bool {
+	return w.cfg.RejectCustomSoftwareSources
+}
+
 // GetRemoteAccessPolicy returns the device-local ceiling on CONNECT
 // sessions ("full", "readonly", or "disabled"; default "full"). The
 // control plane may request a session at or below this ceiling and never
@@ -1264,4 +1331,11 @@ func closeClean(conn *websocket.Conn) {
 		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
 		time.Now().Add(closeFrameWait))
 	conn.Close()
+}
+
+// hubHost is the host the device-key proof binds: the configured server host,
+// lower case, without brackets or a trailing dot, the way the broker reads its
+// Host header.
+func hubHost(serverHost string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(strings.TrimSpace(serverHost), "[]")), ".")
 }

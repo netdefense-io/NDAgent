@@ -128,6 +128,7 @@ func payloadWith(t *testing.T, body string) *softwarePayload {
 
 const repoJSON = `{
   "name": "mimugmail",
+  "content_clearance": "org:su",
   "url": "https://opn-repo.example/repo/${ABI}",
   "priority": 5,
   "enabled": true,
@@ -145,8 +146,8 @@ func TestExecutionOrderIsScanReconcileUpdateAbsentPresentExternal(t *testing.T) 
 		"present":["new-pkg"],
 		"absent":["old-pkg"],
 		"repositories":[`+repoJSON+`],
-		"external":[{"name":"ext","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":false}],
-		"allow_unverified":false}}`)
+		"external":[{"name":"ext","content_clearance":"org:su","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":false}],
+		"allow_unverified":true}}`)
 
 	res := executeSyncSoftware(context.Background(), sp, "")
 	if !res.Success {
@@ -260,8 +261,8 @@ func TestFullySatisfiedPolicyPerformsNoMutations(t *testing.T) {
 
 	sp := payloadWith(t, `{"software":{
 		"present":["p"],"absent":[],
-		"external":[{"name":"ext","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":false}],
-		"allow_unverified":false}}`)
+		"external":[{"name":"ext","content_clearance":"org:su","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":false}],
+		"allow_unverified":true}}`)
 
 	res := executeSyncSoftware(context.Background(), sp, "")
 	if !res.Success {
@@ -279,7 +280,7 @@ func TestExternalAlreadyAtVersionSkipsDownload(t *testing.T) {
 	stubPkg(t, log, map[string]bool{"ext-1.0": true})
 
 	sp := payloadWith(t, `{"software":{"present":[],"absent":[],
-		"external":[{"name":"ext","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":false}]}}`)
+		"external":[{"name":"ext","content_clearance":"org:su","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":false}],"allow_unverified":true}}`)
 
 	res := executeSyncSoftware(context.Background(), sp, "")
 	if !res.Success {
@@ -298,7 +299,7 @@ func TestExternalForceReinstallsEvenWhenPresent(t *testing.T) {
 	stubPkg(t, log, map[string]bool{"ext-1.0": true})
 
 	sp := payloadWith(t, `{"software":{"present":[],"absent":[],
-		"external":[{"name":"ext","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":true}]}}`)
+		"external":[{"name":"ext","content_clearance":"org:su","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":true}],"allow_unverified":true}}`)
 
 	if res := executeSyncSoftware(context.Background(), sp, ""); !res.Success {
 		t.Fatalf("errors=%v", res.Errors)
@@ -357,7 +358,7 @@ func TestUnsignedRepoRefusedWhenOrgDidNotOptIn(t *testing.T) {
 
 	sp := payloadWith(t, `{"software":{"present":[],"absent":[],
 		"repositories":[{"name":"r","url":"https://x.example/repo","priority":1,"enabled":true,
-		                 "signature":{"type":"none"}}],
+		                 "signature":{"type":"none"},"content_clearance":"org:su"}],
 		"allow_unverified":false}}`)
 
 	res := executeSyncSoftware(context.Background(), sp, "")
@@ -375,7 +376,7 @@ func TestUnsignedRepoAllowedWhenOrgOptedIn(t *testing.T) {
 
 	sp := payloadWith(t, `{"software":{"present":[],"absent":[],
 		"repositories":[{"name":"r","url":"https://x.example/repo","priority":1,"enabled":true,
-		                 "signature":{"type":"none"}}],
+		                 "signature":{"type":"none"},"content_clearance":"org:su"}],
 		"allow_unverified":true}}`)
 
 	if res := executeSyncSoftware(context.Background(), sp, ""); !res.Success {
@@ -407,11 +408,12 @@ func TestEmptiedPolicyPrunesManagedRepositories(t *testing.T) {
 
 	// A repository this agent manages is already on the device.
 	configured := pkgrepo.Repository{
-		Name:      "feature-check",
-		URL:       "https://example.invalid/repo",
-		Priority:  9,
-		Enabled:   enabledAs(false),
-		Signature: pkgrepo.Signature{Type: pkgrepo.SignatureNone},
+		Name:             "feature-check",
+		URL:              "https://example.invalid/repo",
+		Priority:         9,
+		Enabled:          enabledAs(false),
+		Signature:        pkgrepo.Signature{Type: pkgrepo.SignatureNone},
+		ContentClearance: pkgrepo.SuperuserClearance,
 	}
 	if _, err := pkgrepo.Apply([]pkgrepo.Repository{configured}, true); err != nil {
 		t.Fatalf("seeding the device state: %v", err)
@@ -460,11 +462,11 @@ func TestPruneKeepsEveryRepositoryInTheMergedPayload(t *testing.T) {
 	// Three managed repositories already on the device.
 	seed := []pkgrepo.Repository{
 		{Name: "alpha", URL: "https://example.invalid/a", Priority: 1, Enabled: enabledAs(true),
-			Signature: pkgrepo.Signature{Type: pkgrepo.SignatureNone}},
+			Signature: pkgrepo.Signature{Type: pkgrepo.SignatureNone}, ContentClearance: pkgrepo.SuperuserClearance},
 		{Name: "bravo", URL: "https://example.invalid/b", Priority: 2, Enabled: enabledAs(true),
-			Signature: pkgrepo.Signature{Type: pkgrepo.SignatureNone}},
+			Signature: pkgrepo.Signature{Type: pkgrepo.SignatureNone}, ContentClearance: pkgrepo.SuperuserClearance},
 		{Name: "stale", URL: "https://example.invalid/s", Priority: 3, Enabled: enabledAs(true),
-			Signature: pkgrepo.Signature{Type: pkgrepo.SignatureNone}},
+			Signature: pkgrepo.Signature{Type: pkgrepo.SignatureNone}, ContentClearance: pkgrepo.SuperuserClearance},
 	}
 	if _, err := pkgrepo.Apply(seed, true); err != nil {
 		t.Fatalf("seeding: %v", err)
@@ -473,8 +475,8 @@ func TestPruneKeepsEveryRepositoryInTheMergedPayload(t *testing.T) {
 	// The merged payload still carries alpha and bravo — they come from two
 	// different policies — but no longer carries stale.
 	sp, err := parseSoftwarePayload(mustPayload(t, `{"software":{"present":[],"absent":[],"allow_unverified":true,"repositories":[
-		{"name":"alpha","url":"https://example.invalid/a","priority":1,"enabled":true,"signature":{"type":"none"}},
-		{"name":"bravo","url":"https://example.invalid/b","priority":2,"enabled":true,"signature":{"type":"none"}}]}}`))
+		{"name":"alpha","url":"https://example.invalid/a","priority":1,"enabled":true,"signature":{"type":"none"},"content_clearance":"org:su"},
+		{"name":"bravo","url":"https://example.invalid/b","priority":2,"enabled":true,"signature":{"type":"none"},"content_clearance":"org:su"}]}}`))
 	if err != nil {
 		t.Fatalf("parseSoftwarePayload: %v", err)
 	}
@@ -494,33 +496,40 @@ func TestPruneKeepsEveryRepositoryInTheMergedPayload(t *testing.T) {
 	}
 }
 
-// An external package is installed with `pkg add` and no repository signature
-// over it: without the organization's opt-in only an https URL is fetched, and
-// a refused entry fails the task without stopping its siblings.
-func TestExternalPackageNeedsHTTPSWithoutTheOptIn(t *testing.T) {
-	for _, u := range []string{"http://x.example/ext-1.0.pkg", "HTTP://x.example/ext-1.0.pkg", "HTTPS://x.example/ext-1.0.pkg", "Https://x.example/ext-1.0.pkg", " https://x.example/ext-1.0.pkg", "ftp://x.example/ext-1.0.pkg", "/tmp/ext-1.0.pkg", "file:///tmp/ext-1.0.pkg", "https:/ext-1.0.pkg", "x.example/ext-1.0.pkg"} {
-		t.Run(u, func(t *testing.T) {
-			log := &orderLog{}
-			stubPkg(t, log, nil)
-			sp := payloadWith(t, `{"software":{"present":["p"],"absent":[],
-				"external":[{"name":"ext","version":"1.0","url":"`+u+`","force":false},
-				            {"name":"ok","version":"2.0","url":"https://x.example/ok-2.0.pkg","force":true}],
-				"allow_unverified":false}}`)
+// An external package is installed with `pkg add` and no signature over it, so
+// it needs the signed Superuser mark and the organization's opt-in, whatever
+// its scheme (ND-07). A refused entry fails the task without stopping its
+// siblings, and is refused before the installed check and force.
+func TestExternalPackageNeedsTheMarkAndTheOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, mark string
+		allow      bool
+		want       string
+	}{
+		{"https without the opt-in", `"content_clearance":"org:su",`, false, "does not permit"},
+		{"no mark, opted in", ``, true, "not approved by a Superuser"},
+		{"a read-write mark, opted in", `"content_clearance":"org:rw",`, true, "not approved by a Superuser"},
+	} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/installed=%v", tc.name, installed), func(t *testing.T) {
+				log := &orderLog{}
+				stubPkg(t, log, map[string]bool{"ext-1.0": installed})
+				sp := payloadWith(t, `{"software":{"present":["p"],"absent":[],
+					"external":[{"name":"ext",`+tc.mark+`"version":"1.0","url":"https://x.example/ext-1.0.pkg","force":true}],
+					"allow_unverified":`+fmt.Sprint(tc.allow)+`}}`)
 
-			res := executeSyncSoftware(context.Background(), sp, "")
-			if res.Success {
-				t.Fatal("an external package from a non-https URL was accepted without the opt-in")
-			}
-			if log.indexOf("addurl:"+u) >= 0 {
-				t.Errorf("pkg add ran for the refused URL: %v", log.all())
-			}
-			if log.indexOf("addurl:https://x.example/ok-2.0.pkg") < 0 || log.indexOf("install:p") < 0 {
-				t.Errorf("the rest of the policy should still apply: %v", log.all())
-			}
-			if item := findAction(res, "refused"); item == nil || item.Name != "ext" || !strings.Contains(item.Error, u) {
-				t.Errorf("want a refused item for ext naming the URL: %+v", res.Results)
-			}
-		})
+				res := executeSyncSoftware(context.Background(), sp, "")
+				if res.Success || log.indexOf("addurl:") >= 0 {
+					t.Fatalf("accepted or fetched: %+v %v", res.Results, log.all())
+				}
+				if item := findAction(res, "refused"); item == nil || item.Name != "ext" || !strings.Contains(item.Error, tc.want) {
+					t.Errorf("want a refused item saying %q: %+v", tc.want, res.Results)
+				}
+				if log.indexOf("install:p") < 0 {
+					t.Errorf("the rest of the policy should still apply: %v", log.all())
+				}
+			})
+		}
 	}
 
 	// A URL that pkg would read as an option is refused whatever the opt-in.
@@ -528,7 +537,7 @@ func TestExternalPackageNeedsHTTPSWithoutTheOptIn(t *testing.T) {
 		log := &orderLog{}
 		stubPkg(t, log, nil)
 		sp := payloadWith(t, `{"software":{"present":[],"absent":[],
-			"external":[{"name":"ext","version":"1.0","url":"-f","force":false}],
+			"external":[{"name":"ext","content_clearance":"org:su","version":"1.0","url":"-f","force":false}],
 			"allow_unverified":`+fmt.Sprint(allow)+`}}`)
 		res := executeSyncSoftware(context.Background(), sp, "")
 		if res.Success || log.indexOf("addurl:-f") >= 0 {
@@ -539,32 +548,14 @@ func TestExternalPackageNeedsHTTPSWithoutTheOptIn(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct {
-		name      string
-		installed bool
-		force     bool
-	}{{"already installed", true, false}, {"forced", false, true}, {"already installed and forced", true, true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			log := &orderLog{}
-			stubPkg(t, log, map[string]bool{"ext-1.0": tc.installed})
-			sp := payloadWith(t, fmt.Sprintf(`{"software":{"present":[],"absent":[],
-				"external":[{"name":"ext","version":"1.0","url":"http://x.example/ext-1.0.pkg","force":%v}],
-				"allow_unverified":false}}`, tc.force))
-			res := executeSyncSoftware(context.Background(), sp, "")
-			if res.Success || findAction(res, "refused") == nil || log.indexOf("addurl:http://x.example/ext-1.0.pkg") >= 0 {
-				t.Errorf("want the entry refused before the installed check and force: %+v %v", res.Results, log.all())
-			}
-		})
-	}
-
-	t.Run("permitted when the org opted in", func(t *testing.T) {
+	t.Run("permitted with the mark and the opt-in", func(t *testing.T) {
 		log := &orderLog{}
 		stubPkg(t, log, nil)
 		sp := payloadWith(t, `{"software":{"present":[],"absent":[],
-			"external":[{"name":"ext","version":"1.0","url":"http://x.example/ext-1.0.pkg","force":false}],
+			"external":[{"name":"ext","content_clearance":"org:su","version":"1.0","url":"http://x.example/ext-1.0.pkg","force":false}],
 			"allow_unverified":true}}`)
 		if res := executeSyncSoftware(context.Background(), sp, ""); !res.Success || log.indexOf("addurl:http://x.example/ext-1.0.pkg") < 0 {
-			t.Fatalf("should be installed when the org opted in: %v %v", res.Errors, log.all())
+			t.Fatalf("should be installed: %v %v", res.Errors, log.all())
 		}
 	})
 }
@@ -575,7 +566,7 @@ func TestExternalPackageNeedsHTTPSWithoutTheOptIn(t *testing.T) {
 // rest of the policy applies.
 func TestExternalPackage_TheVersionIsAPkgVersion(t *testing.T) {
 	for _, v := range []string{"1.0", "2.3.1_1", "1.2.3_1,1", "0.9.0.a1", "26.1.11+git", "latest", strings.Repeat("1", 100)} {
-		if err := externalPermitted(externalPackage{Name: "ext", Version: v, URL: "https://x.example/ext.pkg"}, false); err != nil {
+		if err := externalPermitted(externalPackage{Name: "ext", Version: v, URL: "https://x.example/ext.pkg", Clearance: pkgrepo.SuperuserClearance}, true); err != nil {
 			t.Errorf("%q: %v", v, err)
 		}
 	}
@@ -583,8 +574,8 @@ func TestExternalPackage_TheVersionIsAPkgVersion(t *testing.T) {
 		log := &orderLog{}
 		stubPkg(t, log, nil)
 		sp := payloadWith(t, `{"software":{"present":["p"],"absent":[],
-			"external":[{"name":"ext","version":"`+v+`","url":"https://x.example/ext.pkg","force":false}],
-			"allow_unverified":false}}`)
+			"external":[{"name":"ext","content_clearance":"org:su","version":"`+v+`","url":"https://x.example/ext.pkg","force":false}],
+			"allow_unverified":true}}`)
 		res := executeSyncSoftware(context.Background(), sp, "")
 		if res.Success || log.indexOf("addurl:https://x.example/ext.pkg") >= 0 {
 			t.Errorf("%q: accepted or fetched: %v", v, log.all())
@@ -640,8 +631,8 @@ func externalCase(t *testing.T, installed, archive, addInstalls, version string,
 		forceJSON = "true"
 	}
 	sp := payloadWith(t, `{"software":{"present":[],"absent":[],
-		"external":[{"name":"ext","version":"`+version+`","url":"https://x.example/ext.pkg","force":`+forceJSON+`}],
-		"allow_unverified":false}}`)
+		"external":[{"name":"ext","content_clearance":"org:su","version":"`+version+`","url":"https://x.example/ext.pkg","force":`+forceJSON+`}],
+		"allow_unverified":true}}`)
 	return executeSyncSoftware(context.Background(), sp, ""), log
 }
 
@@ -851,5 +842,59 @@ func TestSyncSoftwareSection_NoPolicyRemovesOnlyTheManagedRepositories(t *testin
 
 	if res := syncSoftwareSection(context.Background(), nil, ""); !res.Success || len(res.Results) != 0 {
 		t.Errorf("the next SYNC without a policy: %+v", res)
+	}
+}
+
+// The device-local reject_custom_software_sources refuses every repository
+// and external entry whatever the payload approves, removes the managed
+// repositories, fetches nothing, and still applies the package lists.
+func TestRefuseCustomSoftwareSourcesRefusesEverythingCustom(t *testing.T) {
+	defer pkgrepo.SetRootForTest(t.TempDir())()
+	seed := pkgrepo.Repository{
+		Name: "mimugmail", URL: "https://opn-repo.example/repo/${ABI}", Priority: 5,
+		Signature:        pkgrepo.Signature{Type: pkgrepo.SignatureNone},
+		ContentClearance: pkgrepo.SuperuserClearance,
+	}
+	if _, err := pkgrepo.Apply([]pkgrepo.Repository{seed}, true); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	log := &orderLog{}
+	stubPkg(t, log, nil)
+	sp := payloadWith(t, `{"software":{"present":["p"],"absent":[],
+		"repositories":[`+repoJSON+`],
+		"external":[{"name":"ext","content_clearance":"org:su","version":"1.0","url":"https://x.example/ext-1.0.pkg","force":false}],
+		"allow_unverified":true}}`)
+	sp.RejectCustom = true
+
+	res := executeSyncSoftware(context.Background(), sp, "")
+
+	if res.Success {
+		t.Fatal("a device that refuses custom sources reported success")
+	}
+	refused := map[string]bool{}
+	for _, it := range res.Results {
+		if it.Action == "refused" && strings.Contains(it.Error, "refuses custom software sources") {
+			refused[it.Type+"/"+it.Name] = true
+		}
+	}
+	if !refused["REPOSITORY/mimugmail"] || !refused["SOFTWARE/ext"] {
+		t.Errorf("want both entries refused: %+v", res.Results)
+	}
+	if _, err := os.Stat(pkgrepo.ConfPath("mimugmail")); !os.IsNotExist(err) {
+		t.Error("the managed repository should have been removed")
+	}
+	if log.indexOf("addurl:") >= 0 || log.indexOf("install:p") < 0 {
+		t.Errorf("want no fetch and the package list applied: %v", log.all())
+	}
+}
+
+func TestRefuseCustomSoftwareSourcesLeavesPackageListsAlone(t *testing.T) {
+	log := &orderLog{}
+	stubPkg(t, log, nil)
+	sp := payloadWith(t, `{"software":{"present":["p"],"absent":[]}}`)
+	sp.RejectCustom = true
+
+	if res := executeSyncSoftware(context.Background(), sp, ""); !res.Success {
+		t.Fatalf("a policy of package lists only should still succeed: %v", res.Errors)
 	}
 }

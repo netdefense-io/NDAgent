@@ -481,6 +481,9 @@ func HandleSyncAPI(ctx context.Context, ws *network.WebSocketClient, cmd network
 	// Execute software policy reconciliation. Unlike the other executors,
 	// this one doesn't need the OPNsense apiClient — it shells out to
 	// pkg(8) directly.
+	if softwarePayload != nil {
+		softwarePayload.RejectCustom = ws.RejectCustomSoftwareSources()
+	}
 	softwareResult := syncSoftwareSection(ctx, softwarePayload, ws.GetConfigXMLPath())
 	syncResult.Results = append(syncResult.Results, softwareResult.Results...)
 	syncResult.Errors = append(syncResult.Errors, softwareResult.Errors...)

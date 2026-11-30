@@ -815,6 +815,18 @@
                             </div>
                         </td>
                     </tr>
+                    <tr>
+                        <td><strong>{{ lang._('Refuse Custom Software Sources') }}</strong></td>
+                        <td>
+                            <label class="checkbox-inline">
+                                <input type="checkbox" id="settings.refuseCustomSoftwareSources" name="settings.refuseCustomSoftwareSources"> {{ lang._('Refuse custom package repositories and external packages') }}
+                            </label>
+                            <div class="help-block">
+                                {{ lang._('Off by default. When on, software policies may only install and remove packages from the OPNsense repositories.') }}
+                                <a href="https://netdefense.io/docs/ndagent/configuration/#refuse-custom-software-sources" target="_blank" rel="noopener">{{ lang._('Learn more') }}</a>
+                            </div>
+                        </td>
+                    </tr>
 
                     <tr>
                         <td colspan="2" class="netdefense-group-header">

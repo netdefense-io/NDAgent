@@ -18,6 +18,7 @@ func fingerprintRepo() Repository {
 				{Function: "sha256", Fingerprint: strings.Repeat("a", 64)},
 			},
 		},
+		ContentClearance: SuperuserClearance,
 	}
 }
 
@@ -143,7 +144,7 @@ func enabledAs(b bool) *bool { return &b }
 // A repository the snippet leaves enabled out of is enabled, as pkg.conf(5)
 // has it (the operator's rule, 2026-11-12).
 func TestRender_ALeftOutEnabledIsOn(t *testing.T) {
-	r := Repository{Name: "corp", URL: "https://pkg.example/corp", Priority: 10, Signature: Signature{Type: SignatureNone}}
+	r := Repository{Name: "corp", URL: "https://pkg.example/corp", Priority: 10, Signature: Signature{Type: SignatureNone}, ContentClearance: SuperuserClearance}
 	if body := string(Render(r)); !strings.Contains(body, "enabled: yes,") {
 		t.Errorf("a left-out enabled rendered as:\n%s", body)
 	}

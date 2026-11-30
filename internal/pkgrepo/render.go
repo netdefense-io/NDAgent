@@ -79,7 +79,15 @@ type Repository struct {
 	Priority  int       `json:"priority"`
 	Enabled   *bool     `json:"enabled"`
 	Signature Signature `json:"signature"`
+
+	// ContentClearance is the signed mark NDManager adds when a Superuser
+	// saved the policy the entry comes from; checkPermitted requires it.
+	ContentClearance string `json:"content_clearance"`
 }
+
+// SuperuserClearance is the only content_clearance value that lets a
+// repository or an external package onto the device.
+const SuperuserClearance = "org:su"
 
 // IsEnabled is the repository's enabled setting, or pkg.conf(5)'s default, on,
 // when the snippet leaves it out or sends null (the operator's rule,

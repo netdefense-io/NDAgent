@@ -647,3 +647,20 @@ func TestRemoteAccessPolicyValid(t *testing.T) {
 		}
 	}
 }
+
+// reject_custom_software_sources is off when omitted (the behaviour before it
+// existed) and honoured when set.
+func TestLoad_RejectCustomSoftwareSources(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{{"", false}, {"reject_custom_software_sources=true\n", true}, {"reject_custom_software_sources=false\n", false}} {
+		cfg, err := Load(createTempConfigFile(t, "token=test-token\ndevice_uuid=test-device\nserver_host=localhost\n"+tc.line))
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.RejectCustomSoftwareSources != tc.want {
+			t.Errorf("%q: RejectCustomSoftwareSources = %v, want %v", tc.line, cfg.RejectCustomSoftwareSources, tc.want)
+		}
+	}
+}

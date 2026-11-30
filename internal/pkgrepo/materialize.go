@@ -62,6 +62,14 @@ func AnyChanged(written map[string]bool) bool {
 // the opt-in: pkg reads an unknown or empty one as no verification at all, and
 // "NONE" is none.
 func checkPermitted(r Repository, allowUnverified bool) error {
+	// The trust decision is a Superuser's: a repository makes the device
+	// trust the signing key the policy names (ND-07).
+	if r.ContentClearance != SuperuserClearance {
+		return fmt.Errorf(
+			"repository %q was not approved by a Superuser of this device's organization",
+			r.Name,
+		)
+	}
 	switch r.Signature.Type {
 	case SignatureFingerprints, SignaturePubkey:
 	case SignatureNone:

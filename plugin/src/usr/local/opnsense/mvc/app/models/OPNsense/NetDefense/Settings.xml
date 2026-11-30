@@ -201,6 +201,17 @@
             <Default>0</Default>
             <Required>Y</Required>
         </allowAllSnippetContent>
+        <refuseCustomSoftwareSources type="BooleanField">
+            <!-- Device-local refusal of every custom package repository and
+                 every external package a software policy sends, whoever
+                 approved it in NetDefense; rendered as the agent's
+                 reject_custom_software_sources. Default 0 is the behaviour
+                 before the setting existed, so nothing is grandfathered.
+                 A configuration sync cannot change it (see
+                 remoteAccessPolicy). -->
+            <Default>0</Default>
+            <Required>Y</Required>
+        </refuseCustomSoftwareSources>
         <webadminReadonlyUser type="TextField">
             <!-- OPNsense username forged into the read-only "Open WebAdmin"
                  PHP session. Maps to the curated read-only ACL provisioned

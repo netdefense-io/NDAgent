@@ -316,3 +316,22 @@ func TestApplyReportsPerRepository(t *testing.T) {
 		t.Error("AnyChanged should be true when one repository was written")
 	}
 }
+
+// ND-07: a repository makes the device trust the key it names, so only one
+// whose policy a Superuser saved (the signed mark) is written, opt-in or not.
+func TestARepositoryWithoutTheSuperuserMarkIsRefused(t *testing.T) {
+	for _, mark := range []string{"", "org:rw", "ORG:SU", "org:su "} {
+		withTempRoot(t)
+		r := fingerprintRepo()
+		r.ContentClearance = mark
+		for _, allow := range []bool{false, true} {
+			written, err := Apply([]Repository{r}, allow)
+			if err == nil || !strings.Contains(err.Error(), "not approved by a Superuser") {
+				t.Fatalf("mark %q allow %v: err = %v, want the Superuser refusal", mark, allow, err)
+			}
+			if len(written) != 0 {
+				t.Fatalf("mark %q: wrote %v", mark, written)
+			}
+		}
+	}
+}

@@ -390,3 +390,19 @@ func coerceInt64(v interface{}) (int64, error) {
 		return 0, fmt.Errorf("not an integer: %T", v)
 	}
 }
+
+// HubAuthContext opens every hub-auth message, so this signature by the device
+// key can never be taken for a COSE response signature, or the reverse.
+const HubAuthContext = "NetDefense hub-auth v1\x00"
+
+// HubAuthMessage is what the device key signs to prove itself to the hub
+// (NDBroker services/device_proof.py): the context, the hub's nonce, the device
+// uuid and the hub host the agent dialed, lower case and without a port.
+func HubAuthMessage(nonce []byte, deviceUUID, hubHost string) []byte {
+	msg := make([]byte, 0, len(HubAuthContext)+len(nonce)+len(deviceUUID)+1+len(hubHost))
+	msg = append(msg, HubAuthContext...)
+	msg = append(msg, nonce...)
+	msg = append(msg, deviceUUID...)
+	msg = append(msg, 0)
+	return append(msg, hubHost...)
+}

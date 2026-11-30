@@ -54,5 +54,10 @@ test_mode=false
 # says.
 reject_dangerous_snippets=true
 
+# reject_custom_software_sources: when true, refuse every custom package
+# repository and external package a software policy sends, and remove the
+# repositories NetDefense configured. Default false.
+# reject_custom_software_sources=false
+
 # Pathfinder settings (for remote access via CONNECT task)
 # pathfinder_host=https://pathfinder.netdefense.io

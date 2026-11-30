@@ -104,6 +104,13 @@
         <advanced>true</advanced>
     </field>
     <field>
+        <id>settings.refuseCustomSoftwareSources</id>
+        <label>Refuse Custom Software Sources</label>
+        <type>checkbox</type>
+        <help>Off by default. When on, this device refuses every custom package repository and every external package a software policy sends, even one a NetDefense Superuser approved, and removes the repositories NetDefense configured. Packages from the OPNsense repositories are still installed and removed.</help>
+        <advanced>true</advanced>
+    </field>
+    <field>
         <id>settings.bootstrapToken</id>
         <label>Re-bind Token</label>
         <type>text</type>

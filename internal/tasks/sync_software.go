@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +72,11 @@ type softwarePayload struct {
 	// trusting that NDManager already gated — that independence is the
 	// point of the third enforcement layer.
 	AllowUnverified bool
+
+	// RejectCustom is the device-local setting, never read from the payload:
+	// every repository and external entry is refused, and the managed
+	// repositories are removed.
+	RejectCustom bool
 }
 
 // externalPackage is one entry from external[]: a package installed straight
@@ -86,6 +90,10 @@ type externalPackage struct {
 	Version string
 	URL     string
 	Force   bool
+
+	// Clearance is the signed content_clearance NDManager adds to an entry
+	// whose policy a Superuser saved; the agent installs nothing without it.
+	Clearance string
 }
 
 // parseSoftwarePayload extracts the "software" bucket from a SYNC_API
@@ -193,6 +201,8 @@ func parseExternal(raw interface{}) ([]externalPackage, error) {
 		Version string `json:"version"`
 		URL     string `json:"url"`
 		Force   bool   `json:"force"`
+
+		ContentClearance string `json:"content_clearance"`
 	}
 	if err := json.Unmarshal(blob, &wire); err != nil {
 		return nil, fmt.Errorf("software.external: %w", err)
@@ -207,7 +217,9 @@ func parseExternal(raw interface{}) ([]externalPackage, error) {
 		if !validSoftwareName(e.Name) {
 			return nil, fmt.Errorf("software.external[%d]: invalid package name %q", i, e.Name)
 		}
-		out = append(out, externalPackage{Name: e.Name, Version: e.Version, URL: e.URL, Force: e.Force})
+		out = append(out, externalPackage{
+			Name: e.Name, Version: e.Version, URL: e.URL, Force: e.Force, Clearance: e.ContentClearance,
+		})
 	}
 	return out, nil
 }
@@ -225,6 +237,35 @@ func syncSoftwareSection(ctx context.Context, sp *softwarePayload, configXMLPath
 	result := SyncAPIResult{Success: true}
 	pruneRepositories(nil, &result)
 	return result
+}
+
+// customSourcesRefused is the refusal the device-local setting gives.
+const customSourcesRefused = "this device refuses custom software sources (Refuse Custom Software Sources in the NetDefense plugin settings)"
+
+// refuseCustomSources applies the device-local reject_custom_software_sources:
+// every repository and external entry gets a refused item and fails the task,
+// and both lists are emptied, so the repository reconcile then removes every
+// managed repository and nothing is fetched.
+func refuseCustomSources(sp *softwarePayload, result *SyncAPIResult) {
+	if !sp.RejectCustom || (len(sp.Repositories) == 0 && len(sp.External) == 0) {
+		return
+	}
+	for _, r := range sp.Repositories {
+		refuseItem(result, "REPOSITORY", r.Name, fmt.Sprintf("repository %s: %s", r.Name, customSourcesRefused))
+	}
+	for _, e := range sp.External {
+		refuseItem(result, "SOFTWARE", e.Name, fmt.Sprintf("external %s: %s", e.Name, customSourcesRefused))
+	}
+	sp.Repositories = nil
+	sp.External = nil
+}
+
+func refuseItem(result *SyncAPIResult, kind, name, msg string) {
+	result.Results = append(result.Results, SyncAPIItemResult{
+		Type: kind, Name: name, Action: "refused", Status: "error", Error: msg,
+	})
+	result.Errors = append(result.Errors, msg)
+	result.Success = false
 }
 
 // pruneRepositories removes the managed repositories not named in keep and
@@ -270,9 +311,10 @@ func pruneRepositories(keep []string, result *SyncAPIResult) (removedAny, ok boo
 //     otherwise.
 //  5. For each `present` name: if installed, ALREADY_PRESENT (no-op). Else
 //     shadow-check, then `pkg install -y`.
-//  6. For each `external` entry: a version that is not a pkg version, and
-//     without the organization's opt-in a URL that is not https, is refused
-//     (externalPermitted) before anything else.
+//  6. For each `external` entry: a version that is not a pkg version, an
+//     entry without the signed Superuser mark, and any entry without the
+//     organization's opt-in, is refused (externalPermitted) before anything
+//     else.
 //     If the declared name+version is installed and force is unset,
 //     ALREADY_PRESENT with no download. Else `pkg add`.
 //  7. OPNsense's plugin list follows the os-* packages of the pass
@@ -288,6 +330,7 @@ func executeSyncSoftware(ctx context.Context, sp *softwarePayload, configXMLPath
 	if sp == nil {
 		return result
 	}
+	refuseCustomSources(sp, &result)
 
 	// Phases 1-2: repository configuration, before any pkg mutation.
 	repoChanged, ok := reconcileRepositories(ctx, sp, &result)
@@ -701,11 +744,10 @@ func fetchAndReadArchive(ctx context.Context, rawURL string) (string, string, er
 
 // externalPermitted is the agent's own check of an external package entry. Its
 // version must be a pkg version (softwarePackageVersionPattern), since it is
-// compared with the installed and the archive's versions as written. `pkg add`
-// installs what it fetches with no repository signature over it, so without
-// the organization's opt-in only an https URL is allowed. The prefix is
-// matched as pkg matches it, case and all: pkg reads anything that does not
-// start with a literal "https://" (or "http://", "file://") as a local path.
+// compared with the installed and the archive's versions as written, and its
+// URL must not start with "-". `pkg add` installs what it fetches with no
+// repository signature over it, so the entry also needs the signed Superuser
+// mark (content_clearance) and the organization's opt-in, whatever its scheme.
 func externalPermitted(e externalPackage, allowUnverified bool) error {
 	if len(e.Version) > softwarePackageVersionMaxLen || !softwarePackageVersionPattern.MatchString(e.Version) {
 		return fmt.Errorf("external %s: %q is not a package version", e.Name, e.Version)
@@ -713,12 +755,11 @@ func externalPermitted(e externalPackage, allowUnverified bool) error {
 	if strings.HasPrefix(e.URL, "-") {
 		return fmt.Errorf("external %s: %q starts with \"-\", which pkg would read as an option", e.Name, e.URL)
 	}
-	if allowUnverified {
-		return nil
+	if e.Clearance != pkgrepo.SuperuserClearance {
+		return fmt.Errorf("external %s: not approved by a Superuser of this device's organization; nothing was installed", e.Name)
 	}
-	parsed, err := url.Parse(e.URL)
-	if err != nil || !strings.HasPrefix(e.URL, "https://") || parsed.Host == "" {
-		return fmt.Errorf("external %s: %q is not an https URL, which this device's organization requires for packages installed outside a repository", e.Name, e.URL)
+	if !allowUnverified {
+		return fmt.Errorf("external %s: packages installed outside a repository carry no signature, which this device's organization does not permit", e.Name)
 	}
 	return nil
 }
