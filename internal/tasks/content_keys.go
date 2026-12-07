@@ -32,6 +32,7 @@ var ignoredContentKeys = map[string]ignoredKeySet{
 	},
 	"AUTH_ORDER":        {},
 	"AUTH_SERVER":       {},
+	"CRON":              {},
 	"CROWDSEC_SETTINGS": {},
 	"GROUP":             {},
 	"RULE": {

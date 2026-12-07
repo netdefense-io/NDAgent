@@ -31,6 +31,10 @@
    "names": [],
    "prefixes": []
   },
+  "CRON": {
+   "names": [],
+   "prefixes": []
+  },
   "CROWDSEC_SETTINGS": {
    "names": [],
    "prefixes": []
@@ -268,6 +272,12 @@
   {"type": "CROWDSEC_SETTINGS", "key": "sequence", "ignored": false},
   {"type": "CROWDSEC_SETTINGS", "key": "categories_uuid", "ignored": false},
   {"type": "CROWDSEC_SETTINGS", "key": "alias_meta_x", "ignored": false},
-  {"type": "CROWDSEC_SETTINGS", "key": "uuid", "ignored": false}
+  {"type": "CROWDSEC_SETTINGS", "key": "uuid", "ignored": false},
+  {"type": "CRON", "key": "templates", "ignored": false},
+  {"type": "CRON", "key": "%x", "ignored": false},
+  {"type": "CRON", "key": "sequence", "ignored": false},
+  {"type": "CRON", "key": "categories_uuid", "ignored": false},
+  {"type": "CRON", "key": "alias_meta_x", "ignored": false},
+  {"type": "CRON", "key": "uuid", "ignored": false}
  ]
 }

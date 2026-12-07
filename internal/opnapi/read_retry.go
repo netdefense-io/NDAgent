@@ -47,6 +47,7 @@ var readOnlyPOSTs = map[string]bool{
 	"/wireguard/client/search_client":      true,
 	"/trust/ca/search":                     true,
 	"/trust/cert/search":                   true,
+	"/cron/settings/searchJobs":            true,
 }
 
 // isIdempotentRead reports whether a request may be repeated. A GET is taken to

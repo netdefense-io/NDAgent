@@ -126,6 +126,8 @@ func pullConfig(ctx context.Context, client *opnapi.Client, configType, name str
 		content, err = pullZabbixUserParameter(ctx, client, name)
 	case "zabbix_alias":
 		content, err = pullZabbixAlias(ctx, client, name)
+	case "cron":
+		content, err = pullCron(ctx, client, name)
 	default:
 		return nil, nil, errUnsupportedConfigType
 	}

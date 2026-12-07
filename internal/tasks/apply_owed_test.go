@@ -134,6 +134,9 @@ func TestApplyOwed_EveryPathOfAnAppliedModuleIsMapped(t *testing.T) {
 		"/zabbixagent/service/reconfigure": true,
 		"/zabbixagent/service/status":      true, // a read
 		"/wireguard/service/reconfigure":   true,
+		"/cron/service/reconfigure":        true,
+		"/cron/settings/searchJobs":        true, // a read
+		"/cron/settings/getJob/":           true, // a read
 	}
 	dir := filepath.Join("..", "opnapi")
 	entries, err := os.ReadDir(dir)
@@ -160,7 +163,7 @@ func TestApplyOwed_EveryPathOfAnAppliedModuleIsMapped(t *testing.T) {
 				return true
 			}
 			switch module, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/"); module {
-			case "firewall", "unbound", "zabbixagent", "wireguard":
+			case "firewall", "unbound", "zabbixagent", "wireguard", "cron":
 			default:
 				return true
 			}

@@ -33,6 +33,7 @@ var syncSectionLabels = []struct {
 	{"zabbix_userparameter", "Zabbix userparams"},
 	{"zabbix_alias", "Zabbix aliases"},
 	{"crowdsec_settings", "CrowdSec settings"},
+	{"cron", "OPNsense cron jobs"},
 	{"REPOSITORY", "Package repositories"},
 	{"SOFTWARE", "Software"},
 }

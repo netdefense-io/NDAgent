@@ -36,9 +36,10 @@ const (
 	applyUnbound         applyService = "unbound"
 	applyZabbix          applyService = "zabbix"
 	applyWireGuard       applyService = "wireguard"
+	applyCron            applyService = "cron"
 )
 
-var applyServices = []applyService{applyFirewallAliases, applyFirewallRules, applyUnbound, applyZabbix, applyWireGuard}
+var applyServices = []applyService{applyFirewallAliases, applyFirewallRules, applyUnbound, applyZabbix, applyWireGuard, applyCron}
 
 // codeApplyOwed marks an apply item that ran only because an earlier SYNC
 // left the apply owed.
@@ -56,6 +57,7 @@ var applyWritePrefixes = []struct {
 	{"/wireguard/general/", applyWireGuard},
 	{"/wireguard/server/", applyWireGuard},
 	{"/wireguard/client/", applyWireGuard},
+	{"/cron/settings/", applyCron},
 }
 
 // applyCalls are the applies the prefixes above also match. The other

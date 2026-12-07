@@ -478,6 +478,14 @@ func HandleSyncAPI(ctx context.Context, ws *network.WebSocketClient, cmd network
 		syncResult.Success = false
 	}
 
+	// OPNsense cron jobs: independent of every family before it.
+	cronResult := syncCronFromPayload(ctx, apiClient, cmd.Payload)
+	syncResult.Results = append(syncResult.Results, cronResult.Results...)
+	syncResult.Errors = append(syncResult.Errors, cronResult.Errors...)
+	if !cronResult.Success {
+		syncResult.Success = false
+	}
+
 	// Execute software policy reconciliation. Unlike the other executors,
 	// this one doesn't need the OPNsense apiClient — it shells out to
 	// pkg(8) directly.
