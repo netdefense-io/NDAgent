@@ -323,15 +323,64 @@ func TestRESTRun_AStaleLogIsNotProofThatTheRunStarted(t *testing.T) {
 	}
 }
 
+// The previous run's log carries the marker too, so a request is told from it only
+// by a baseline that was read. One read that fails is read again: otherwise the
+// dropped request is proven started by the previous run's log, and its ***DONE***
+// judged as the run's end (NDAgent-go#340).
+func TestRESTRun_ABaselineThatFailsToReadOnceIsReadAgainBeforeTheRequest(t *testing.T) {
+	f := newFirmwareFixture(t)
+	c := newRESTClient(planStatus())
+	c.progress = func(reads, _ int) (*opnapi.FirmwareProgressStatus, error) {
+		if reads == 1 {
+			return nil, errors.New("connection reset")
+		}
+		return &opnapi.FirmwareProgressStatus{Status: "done", Log: updateRequestMarker + "\n...\n***DONE***"}, nil
+	}
+
+	if err := f.runMinor(context.Background(), "58", c, planStatus()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if c.postCount() != 2 {
+		t.Fatalf("requested %d times, want 2: the previous run's log must not count as a start", c.postCount())
+	}
+	if len(f.terminals) != 1 || f.terminals[0].success || !strings.Contains(f.terminals[0].message, "did not start it") {
+		t.Fatalf("terminal responses = %+v, want the not-started failure", f.terminals)
+	}
+}
+
+// A baseline that never reads fails the task before anything is requested.
+func TestRESTRun_ABaselineThatCannotBeReadIsNotTriggered(t *testing.T) {
+	f := newFirmwareFixture(t)
+	c := newRESTClient(planStatus())
+	c.progress = func(_, posts int) (*opnapi.FirmwareProgressStatus, error) {
+		if posts == 0 {
+			return nil, errors.New("connection reset")
+		}
+		return &opnapi.FirmwareProgressStatus{Status: "done", Log: updateRequestMarker + "\n...\n***DONE***"}, nil
+	}
+
+	if err := f.runMinor(context.Background(), "59", c, planStatus()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if c.postCount() != 0 {
+		t.Fatalf("requested an update %d times without a baseline", c.postCount())
+	}
+	if len(f.terminals) != 1 || f.terminals[0].success ||
+		!strings.Contains(f.terminals[0].message, "progress log could not be read") ||
+		!strings.Contains(f.terminals[0].message, "Nothing was applied") {
+		t.Fatalf("terminal responses = %+v, want one FAILED saying the progress log could not be read", f.terminals)
+	}
+	if m, found := f.meta("59"); !found || m.Triggered() {
+		t.Fatalf("meta = %+v (found %v), want the run recorded and not triggered", m, found)
+	}
+}
+
 // The backend turning busy right after the request shows the run started only
 // while the progress log cannot be read: the API goes away as OPNsense replaces
 // its core package, and a request that did start can show nothing else.
 func TestRESTRun_ABusyBackendWhileTheLogCannotBeReadShowsTheRunStarted(t *testing.T) {
 	for name, gap := range map[string]func() (*opnapi.FirmwareProgressStatus, error){
 		"an unreachable API": func() (*opnapi.FirmwareProgressStatus, error) { return nil, errors.New("connection refused") },
-		"an empty log": func() (*opnapi.FirmwareProgressStatus, error) {
-			return &opnapi.FirmwareProgressStatus{Status: "error"}, nil
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFirmwareFixture(t)
@@ -357,6 +406,51 @@ func TestRESTRun_ABusyBackendWhileTheLogCannotBeReadShowsTheRunStarted(t *testin
 			}
 			if c.postCount() != 1 || len(f.terminals) != 0 {
 				t.Fatalf("posts=%d terminals=%+v, want one request and no terminal", c.postCount(), f.terminals)
+			}
+		})
+	}
+}
+
+// A log that reads is never stood in for by a busy backend, an empty one
+// included: on 26.7.9 the dashboard's news feed holds OPNsense's firmware lock
+// for up to 30 s and writes nothing to the log, and the request it made OPNsense
+// drop must not read as started (NDAgent-go#230).
+func TestFirmwareRunStarted_ABusyBackendStandsInOnlyForALogThatCannotBeRead(t *testing.T) {
+	t.Cleanup(SetFirmwareWaitsForTest(time.Second, time.Millisecond, 30*time.Millisecond, time.Millisecond, time.Millisecond))
+	empty := func() (*opnapi.FirmwareProgressStatus, error) {
+		return &opnapi.FirmwareProgressStatus{Status: "error"}, nil
+	}
+	ours := func() (*opnapi.FirmwareProgressStatus, error) {
+		return &opnapi.FirmwareProgressStatus{Status: "running", Log: updateRequestMarker + "\nCurrently running OPNsense at now"}, nil
+	}
+	unreachable := func() (*opnapi.FirmwareProgressStatus, error) { return nil, errors.New("connection refused") }
+
+	for name, tc := range map[string]struct {
+		baseline          string
+		progress          func(reads int) (*opnapi.FirmwareProgressStatus, error)
+		running           string
+		started, byMarker bool
+	}{
+		"an empty log with the backend busy (the 26.7.9 feed)":       {"", func(int) (*opnapi.FirmwareProgressStatus, error) { return empty() }, "busy", false, false},
+		"an empty log after a previous run's, with the backend busy": {"the previous run\n***DONE***", func(int) (*opnapi.FirmwareProgressStatus, error) { return empty() }, "busy", false, false},
+		"an empty log with the backend busy, then the marker": {"", func(reads int) (*opnapi.FirmwareProgressStatus, error) {
+			if reads < 3 {
+				return empty()
+			}
+			return ours()
+		}, "busy", true, true},
+		"a log that cannot be read with the backend busy":  {"", func(int) (*opnapi.FirmwareProgressStatus, error) { return unreachable() }, "busy", true, false},
+		"a log that cannot be read with the backend ready": {"", func(int) (*opnapi.FirmwareProgressStatus, error) { return unreachable() }, "ready", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRESTClient(planStatus())
+			c.progress = func(reads, _ int) (*opnapi.FirmwareProgressStatus, error) { return tc.progress(reads) }
+			c.running = func(int, int) (*opnapi.FirmwareRunning, error) {
+				return &opnapi.FirmwareRunning{Status: tc.running}, nil
+			}
+			started, byMarker := firmwareRunStarted(context.Background(), c, tc.baseline, updateRequestMarker)
+			if started != tc.started || byMarker != tc.byMarker {
+				t.Fatalf("firmwareRunStarted = (%v, %v), want (%v, %v)", started, byMarker, tc.started, tc.byMarker)
 			}
 		})
 	}

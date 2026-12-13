@@ -1485,48 +1485,129 @@ func TestRunHelperSubprocess_NormalExitCapturesOutputAndExitCode(t *testing.T) {
 	}
 }
 
+// trapTestCeilings are the ceilings runTrapScript tries in turn. The ceiling
+// counts from before cmd.Start, so a SIGTERM can reach the shell before it has
+// run its `trap`, and then kills it; under a loaded test run starting the
+// shell can take over a second. An attempt whose SIGTERM came too early is
+// run again with the next ceiling, and the last one is judged whatever
+// happened.
+var trapTestCeilings = []time.Duration{50 * time.Millisecond, 250 * time.Millisecond, time.Second, 10 * time.Second}
+
+// trapScriptPreamble traps SIGTERM (touching $1, proving delivery) and then
+// touches $2, which shows the trap was installed before any SIGTERM: the shell
+// runs them in order. runTrapScript appends a `touch "$4"` to every script, so
+// $4 exists only once the process reached its own end. The scripts' loops sleep
+// 20 ms at a time because the shell runs a caught trap only once its foreground
+// command returns, and give up after about 20 s, past the last ceiling, so a
+// run that goes wrong still ends.
+const trapScriptPreamble = `trap 'touch "$1"' TERM; touch "$2"; `
+
+// trapScriptRun is one attempt of runTrapScript.
+type trapScriptRun struct {
+	dir      string
+	ceiling  time.Duration
+	stdout   []byte
+	exitCode int
+	err      error
+	elapsed  time.Duration
+}
+
+func (r trapScriptRun) path(name string) string { return filepath.Join(r.dir, name) }
+
+func (r trapScriptRun) exists(name string) bool {
+	_, err := os.Stat(r.path(name))
+	return err == nil
+}
+
+// runTrapScript runs trapScriptPreamble+body under runHelperSubprocess with
+// $1 = <dir>/signaled, $2 = <dir>/ready, $3 = <dir>/release and
+// $4 = <dir>/finished, trying each of trapTestCeilings until an attempt's
+// SIGTERM reached the shell after its trap. Only an attempt that ended without
+// the shell having touched ready is run again: a kill after the trap was
+// installed is the regression these tests exist for, and is returned to be
+// judged.
+func runTrapScript(t *testing.T, body string, grace time.Duration) trapScriptRun {
+	t.Helper()
+	script := trapScriptPreamble + body
+	for i, ceiling := range trapTestCeilings {
+		r := trapScriptRun{dir: t.TempDir(), ceiling: ceiling}
+		args := []string{"-c", script + `; touch "$4"`, "sh", r.path("signaled"), r.path("ready"), r.path("release"), r.path("finished")}
+		start := time.Now()
+		r.stdout, r.exitCode, r.err = runHelperSubprocess("/bin/sh", args, nil, ceiling, grace)
+		r.elapsed = time.Since(start)
+		if errors.Is(r.err, errHelperAbandoned) {
+			// The process may still run: let it finish before its
+			// directory is removed (cleanups run last-registered first).
+			// A shell the SIGTERM killed before its trap touches nothing.
+			t.Cleanup(func() {
+				os.WriteFile(r.path("release"), nil, 0o600) //nolint:errcheck
+				if waitForFile(r.path("ready"), 5*time.Second) {
+					waitForFile(r.path("finished"), 30*time.Second)
+				}
+			})
+		}
+
+		// Without ready, the SIGTERM came before the trap. The shell then
+		// died of it, and the call either saw that or, when the scheduler
+		// held its wait past ceiling+grace, gave up on it.
+		tooEarly := r.exitCode == -1 && !r.exists("ready") && (r.err == nil || errors.Is(r.err, errHelperAbandoned))
+		if !tooEarly || i == len(trapTestCeilings)-1 {
+			return r
+		}
+		t.Logf("SIGTERM reached the shell before its trap at a %v ceiling; trying a longer one", ceiling)
+	}
+	panic("unreachable")
+}
+
+// waitForFile reports whether path exists within timeout.
+func waitForFile(path string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestRunHelperSubprocess_SIGTERMOnlyNeverKillsAfterCeiling is the revert
 // guard for the helper's most safety-critical claim, and for the WaitDelay trap
 // documented on authHelperCeiling: past the ceiling, the process is asked
 // to terminate (SIGTERM) -- confirmed here by a trap handler that writes
-// its own marker the instant it's caught -- and is then left to exit on
-// its own schedule, NEVER forcibly killed by this code. A process that
-// traps and ignores SIGTERM, then keeps running past the ceiling and
-// finishes normally on its own, must be let it finish: the overall call
-// must NOT return early at the ceiling, and the process's own normal exit
-// (code 0) must be what's reported -- not a signal-killed result. Before
-// the WaitDelay trap was found and fixed, a nonzero WaitDelay here made
-// Go's own runtime SIGKILL this same process shortly after the ceiling,
-// which this test also failed against.
+// its own marker when it's caught -- and is then left to exit on its own
+// schedule, NEVER forcibly killed by this code. A process that traps and
+// ignores SIGTERM, then keeps running past the ceiling and finishes normally
+// on its own, must be let it finish: the overall call must NOT return early
+// at the ceiling, and the process's own normal exit (code 0) must be what's
+// reported -- not a signal-killed result. A nonzero WaitDelay here makes Go's
+// own runtime SIGKILL this same process shortly after the ceiling, which this
+// test fails on.
 func TestRunHelperSubprocess_SIGTERMOnlyNeverKillsAfterCeiling(t *testing.T) {
-	dir := t.TempDir()
-	signaled := filepath.Join(dir, "signaled")
-	survived := filepath.Join(dir, "survived")
-	// Traps SIGTERM (proving delivery, not just absence of a crash),
-	// ignores it, then keeps running well past the ceiling before exiting
+	// Waits for its SIGTERM, keeps running 300 ms past it, then exits
 	// normally.
-	script := fmt.Sprintf(`trap 'touch %s' TERM; sleep 0.3; touch %s`, signaled, survived)
+	r := runTrapScript(t, `i=0; while [ ! -e "$1" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done; sleep 0.3`, time.Minute)
 
-	ceiling := 50 * time.Millisecond
-	start := time.Now()
-	_, exitCode, err := runHelperSubprocess("/bin/sh", []string{"-c", script}, nil, ceiling, time.Minute)
-	elapsed := time.Since(start)
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v (the process should have exited normally, not been killed)", err)
+	if r.err != nil {
+		t.Fatalf("unexpected error: %v (the process should have exited normally, not been killed)", r.err)
 	}
-	if exitCode != 0 {
-		t.Errorf("exitCode = %d, want 0 (a clean exit, not a signal-terminated one)", exitCode)
+	if !r.exists("ready") {
+		t.Fatalf("the shell never installed its trap, even with a %v ceiling (exitCode %d)", r.ceiling, r.exitCode)
 	}
-	// The call must NOT return early at the ceiling (~50ms) -- it has to
-	// keep waiting for the process's real exit, well past it.
-	if elapsed < 250*time.Millisecond {
-		t.Errorf("runHelperSubprocess returned after %v, want it to block until the script's real exit (~300ms), not cut off at the ceiling", elapsed)
+	if r.exitCode != 0 {
+		t.Errorf("exitCode = %d, want 0 (a clean exit, not a signal-terminated one)", r.exitCode)
 	}
-	if _, statErr := os.Stat(signaled); statErr != nil {
+	// The call must NOT return at the ceiling -- it has to keep waiting
+	// for the process's real exit, 300 ms past the SIGTERM.
+	if r.elapsed < r.ceiling+250*time.Millisecond {
+		t.Errorf("runHelperSubprocess returned after %v, want it to block until the script's real exit (ceiling %v + ~300ms), not cut off at the ceiling", r.elapsed, r.ceiling)
+	}
+	if !r.exists("signaled") {
 		t.Error("the SIGTERM was never delivered around the ceiling (trap never fired)")
 	}
-	if _, statErr := os.Stat(survived); statErr != nil {
+	if !r.exists("finished") {
 		t.Error("the process never reached its own normal exit -- it was killed instead of merely signaled")
 	}
 }
@@ -1535,56 +1616,50 @@ func TestRunHelperSubprocess_SIGTERMOnlyNeverKillsAfterCeiling(t *testing.T) {
 // finding regression: a process that ignores SIGTERM and keeps running
 // past ceiling+grace must make runHelperSubprocess RETURN (with
 // errHelperAbandoned) rather than block forever -- and the process
-// itself must still never be killed. Before this fix there was no grace
-// window at all: the call blocked on cmd.Wait() for as long as the
-// process legitimately (or not) kept running, which -- now that the SYNC
-// FIFO serializes every SYNC through one worker -- would stall every
-// later SYNC behind a single stuck helper indefinitely.
+// itself must still never be killed. Without the grace window the call
+// would block on cmd.Wait() for as long as the process kept running, which --
+// with the SYNC FIFO serializing every SYNC through one worker -- would stall
+// every later SYNC behind a single stuck helper indefinitely.
 func TestRunHelperSubprocess_AbandonsWithoutKillingPastGrace(t *testing.T) {
-	dir := t.TempDir()
-	signaled := filepath.Join(dir, "signaled")
-	stillRunning := filepath.Join(dir, "still-running")
-	// Traps and ignores SIGTERM, then sleeps far longer than the test's
-	// ceiling+grace window (touching a marker partway through, well past
-	// where the test asserts abandonment, to prove it wasn't killed).
-	script := fmt.Sprintf(`trap 'touch %s' TERM; sleep 0.3; touch %s`, signaled, stillRunning)
-
-	ceiling := 50 * time.Millisecond
+	// Waits for its SIGTERM, then keeps running until the test touches
+	// release, which it does only once runHelperSubprocess has returned:
+	// the call can only have returned by abandoning the process, never by
+	// waiting for its exit.
 	grace := 100 * time.Millisecond
-	start := time.Now()
-	_, exitCode, err := runHelperSubprocess("/bin/sh", []string{"-c", script}, nil, ceiling, grace)
-	elapsed := time.Since(start)
+	r := runTrapScript(t, `i=0; while [ ! -e "$1" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done; `+
+		`i=0; while [ ! -e "$3" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done`, grace)
 
-	if !errors.Is(err, errHelperAbandoned) {
-		t.Fatalf("err = %v, want errHelperAbandoned", err)
+	if !errors.Is(r.err, errHelperAbandoned) {
+		t.Fatalf("err = %v (exitCode %d, trap installed: %v), want errHelperAbandoned", r.err, r.exitCode, r.exists("ready"))
 	}
-	if exitCode != -1 {
-		t.Errorf("exitCode = %d, want -1 (no terminal status -- the process is still running)", exitCode)
+	if r.exitCode != -1 {
+		t.Errorf("exitCode = %d, want -1 (no terminal status -- the process is still running)", r.exitCode)
 	}
-	// Must return at roughly ceiling+grace (150ms), not wait for the
-	// process's real ~300ms exit.
-	if elapsed > 280*time.Millisecond {
-		t.Errorf("runHelperSubprocess took %v, want it to give up around ceiling+grace (~150ms)", elapsed)
+	if r.stdout != nil {
+		t.Errorf("stdout = %q, want nil for an abandoned process", r.stdout)
+	}
+	if r.elapsed < r.ceiling+grace {
+		t.Errorf("runHelperSubprocess gave up after %v, before ceiling+grace (%v)", r.elapsed, r.ceiling+grace)
+	}
+	// The script waits about 20 s for release, so a call that waits for its
+	// exit instead of giving up at ceiling+grace returns long past this
+	// bound, whose margin is for a loaded test run.
+	if r.elapsed > r.ceiling+grace+5*time.Second {
+		t.Errorf("runHelperSubprocess gave up after %v, want it to give up around ceiling+grace (%v)", r.elapsed, r.ceiling+grace)
 	}
 
-	// Give the still-untouched, still-running process time to actually
-	// finish on its own and prove it was never killed. A shell blocked in
-	// a foreground `sleep` typically defers running a caught trap until
-	// that sleep returns, so `signaled` may only appear around the same
-	// time as `stillRunning` (~300ms in) — check both only here, not
-	// right after abandonment.
-	deadline := time.After(2 * time.Second)
-	for {
-		if _, statErr := os.Stat(stillRunning); statErr == nil {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("the process never reached its own normal exit -- it was killed despite the abandon-without-kill contract")
-		case <-time.After(10 * time.Millisecond):
-		}
+	// Release the still-untouched, still-running process and prove it was
+	// never killed: it reaches its own end.
+	if r.exists("finished") {
+		t.Fatal("the process finished before it was released")
 	}
-	if _, statErr := os.Stat(signaled); statErr != nil {
+	if err := os.WriteFile(r.path("release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForFile(r.path("finished"), 30*time.Second) {
+		t.Fatal("the process never reached its own normal exit -- it was killed despite the abandon-without-kill contract")
+	}
+	if !r.exists("signaled") {
 		t.Error("SIGTERM was never delivered at the ceiling")
 	}
 }

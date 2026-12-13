@@ -202,7 +202,14 @@ func runRESTUpdate(
 				return fail("The firmware " + run.verb + " was not started: " + err.Error() + ". Nothing was applied.")
 			}
 		}
-		baseline = progressLog(ctx, client)
+		var read bool
+		if baseline, read = readBaseline(ctx, client); !read {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fail("The firmware " + run.verb + " was not started: OPNsense's progress log could not be read, " +
+				"and without it a run could not be told from the one before. Nothing was applied.")
+		}
 
 		if attempt == 1 {
 			markFirmwareTriggered(ws, cmd, log, &meta)
@@ -359,13 +366,33 @@ func waitUntilFirmwareReady(ctx context.Context, client firmwareOPNAPIClient, lo
 	}
 }
 
-// progressLog reads OPNsense's progress log, "" when it cannot.
-func progressLog(ctx context.Context, client firmwareOPNAPIClient) string {
+// progressLog reads OPNsense's progress log. read is false when the API gave
+// no answer, or one that does not decode.
+func progressLog(ctx context.Context, client firmwareOPNAPIClient) (log string, read bool) {
 	prog, err := client.GetFirmwareUpgradeProgress(ctx)
 	if err != nil || prog == nil {
-		return ""
+		return "", false
 	}
-	return prog.Log
+	return prog.Log, true
+}
+
+// readBaseline reads the progress log a request is told from: the log of the run
+// before it, which carries the request marker too. A request is never made
+// without it, because no log read after the request could be told from that one.
+// The read is retried for the start window.
+func readBaseline(ctx context.Context, client firmwareOPNAPIClient) (baseline string, read bool) {
+	deadline := time.Now().Add(firmwareStartWindowVar)
+	for {
+		if baseline, read = progressLog(ctx, client); read {
+			return baseline, true
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return "", false
+		}
+		if err := util.ShutdownAwareSleep(ctx, firmwareStartPollVar); err != nil {
+			return "", false
+		}
+	}
 }
 
 // firmwareRunStarted reports whether OPNsense started the request just made, and
@@ -373,20 +400,22 @@ func progressLog(ctx context.Context, client firmwareOPNAPIClient) string {
 // and drops a request that finds it held without saying so, while the API still
 // answers "ok", so the answer proves nothing, and neither does a busy backend:
 // whoever holds the lock (a check from the GUI or the cron job, an update from a
-// shell) is not this request, and its end marker would be taken for the run's. A
-// run shows it started when the progress log changed and carries the request
-// marker (an unchanged log is the previous run's). Only while the log cannot be
-// read or is empty does a busy backend stand in for the marker, because the API
-// goes away while OPNsense replaces its core package: a log that reads and lacks
-// the marker belongs to another job.
+// shell, on 26.7.9 the dashboard's news feed) is not this request, and its end
+// marker would be taken for the run's. A run shows it started when the progress
+// log changed and carries the request marker (an unchanged log is the previous
+// run's). Only while the log cannot be read does a busy backend stand in for the
+// marker, because the API goes away while OPNsense replaces its core package. A
+// log that reads and lacks the marker belongs to another job, an empty one
+// included: the launcher writes the marker as soon as it holds the lock, and
+// 26.7.9's feed holds it for up to 30 s without writing anything (NDAgent-go#230).
 func firmwareRunStarted(ctx context.Context, client firmwareOPNAPIClient, baseline, marker string) (started, byMarker bool) {
 	deadline := time.Now().Add(firmwareStartWindowVar)
 	for {
-		log := progressLog(ctx, client)
+		log, read := progressLog(ctx, client)
 		switch {
 		case log != baseline && strings.Contains(log, marker):
 			return true, true
-		case log == "":
+		case !read:
 			if running, err := client.GetFirmwareRunning(ctx); err == nil && running != nil && running.Status == "busy" {
 				return true, false
 			}

@@ -172,9 +172,14 @@ func (e *Engine) requestRun(ctx context.Context, o *op, meta *firmware.Meta, pre
 				return e.nothingStarted(ctx, o, meta, prev, next, reason)
 			}
 		}
-		baseline = e.progressLog(ctx)
+		var read bool
+		baseline, read = e.readBaseline(ctx, limit)
 		if ctx.Err() != nil {
 			return aborted()
+		}
+		if !read {
+			e.log.Warnw("Cannot read OPNsense's progress log; the update is not requested without it")
+			return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldCheckFailed)
 		}
 		if out := e.recheckRevision(ctx, o, meta, prev, next); out != nil {
 			return out
@@ -192,7 +197,8 @@ func (e *Engine) requestRun(ctx context.Context, o *op, meta *firmware.Meta, pre
 			e.log.Warnw("Cannot request the firmware update", "error", describeErr(err))
 			// The request may have been accepted and its answer lost (a timeout, a
 			// reset): the update then runs on without the agent, and moving the
-			// repositories under it is what must not happen. Look before undoing.
+			// repositories under it is what must not happen. Look before undoing;
+			// nothingStarted also keeps the move pending while the backend is busy.
 			if start = e.runStarted(ctx, baseline, spec.marker); start == notStarted {
 				if ctx.Err() != nil {
 					return aborted()
@@ -328,13 +334,36 @@ func lockRefusal(output string) bool {
 	return strings.Contains(output, "locked by another process") || strings.Contains(output, "database is locked")
 }
 
-// progressLog reads OPNsense's progress log, "" when it cannot.
-func (e *Engine) progressLog(ctx context.Context) string {
+// progressLog reads OPNsense's progress log. read is false when the API gave
+// no answer, or one that does not decode.
+func (e *Engine) progressLog(ctx context.Context) (log string, read bool) {
 	prog, err := e.dev.Progress(ctx)
 	if err != nil || prog == nil {
-		return ""
+		return "", false
 	}
-	return prog.Log
+	return prog.Log, true
+}
+
+// readBaseline reads the progress log a request is told from: the log of the run
+// before it, which carries the request marker too. An update is never requested
+// without it, because no log read after the request could be told from that one.
+// The read is retried for the start window, and not past limit.
+func (e *Engine) readBaseline(ctx context.Context, limit time.Time) (baseline string, read bool) {
+	deadline := e.now().Add(e.timing.StartWindow)
+	if !limit.IsZero() && limit.Before(deadline) {
+		deadline = limit
+	}
+	for {
+		if baseline, read = e.progressLog(ctx); read {
+			return baseline, true
+		}
+		if ctx.Err() != nil || e.now().After(deadline) {
+			return "", false
+		}
+		if err := e.sleep(ctx, e.timing.StartPoll); err != nil {
+			return "", false
+		}
+	}
 }
 
 // startEvidence is how OPNsense showed that the update just requested started.
@@ -345,8 +374,8 @@ const (
 	notStarted startEvidence = iota
 	// startedByMarker: the progress log changed and carries the request marker.
 	startedByMarker
-	// startedUnread: the progress log could not be read, or was empty, while the
-	// backend was busy. The API goes away while OPNsense replaces its core package,
+	// startedUnread: the progress log could not be read while the backend was
+	// busy. The API goes away while OPNsense replaces its core package,
 	// so a request that did start can show nothing else; the run is believed until
 	// its log says otherwise (see watchUpdate).
 	startedUnread
@@ -356,20 +385,22 @@ const (
 // Its launcher takes a lock with `flock -n` and drops a request that finds it held
 // without saying so, while the API still answers "ok", so the answer proves
 // nothing, and neither does a busy backend: whoever holds the lock (a check from
-// the GUI or the cron job, an update from a shell) is not this request, and
-// its end marker would be taken for the update's. A run shows it started when the
-// progress log changed and carries the request marker (an unchanged log is the
-// previous run's). Only while the log cannot be read or is empty does a busy
-// backend stand in for the marker: a log that reads and lacks it belongs to
-// another job.
+// the GUI or the cron job, an update from a shell, on 26.7.9 the dashboard's news
+// feed) is not this request, and its end marker would be taken for the update's.
+// A run shows it started when the progress log changed and carries the request
+// marker (an unchanged log is the previous run's). Only while the log cannot be
+// read does a busy backend stand in for the marker. A log that reads and lacks it
+// belongs to another job, an empty one included: the launcher writes the marker
+// as soon as it holds the lock, and 26.7.9's feed holds it for up to 30 s without
+// writing anything (NDAgent-go#230).
 func (e *Engine) runStarted(ctx context.Context, baseline, marker string) startEvidence {
 	deadline := e.now().Add(e.timing.StartWindow)
 	for {
-		log := e.progressLog(ctx)
+		log, read := e.progressLog(ctx)
 		switch {
 		case log != baseline && strings.Contains(log, marker):
 			return startedByMarker
-		case log == "":
+		case !read:
 			if state, err := e.dev.Running(ctx); err == nil && state == firmware.RunBusy {
 				return startedUnread
 			}

@@ -389,6 +389,11 @@ type scriptedBackend struct {
 	// request arms it, after running onArm.
 	armed bool
 	onArm func(*simDevice)
+
+	// baseline, when set, answers the progress reads made before the script is
+	// armed, repeating its last answer.
+	baseline []progressAnswer
+	nBase    int
 }
 
 type progressAnswer struct {
@@ -398,16 +403,20 @@ type progressAnswer struct {
 
 func (s *scriptedBackend) Progress(ctx context.Context) (*opnapi.FirmwareProgressStatus, error) {
 	s.mu.Lock()
-	if !s.armed {
+	if !s.armed && len(s.baseline) == 0 {
 		s.mu.Unlock()
 		return s.simDevice.Progress(ctx)
 	}
-	i := s.nProg
-	if i >= len(s.progress) {
-		i = len(s.progress) - 1
+	script, n := s.progress, &s.nProg
+	if !s.armed {
+		script, n = s.baseline, &s.nBase
 	}
-	s.nProg++
-	a := s.progress[i]
+	i := *n
+	if i >= len(script) {
+		i = len(script) - 1
+	}
+	*n++
+	a := script[i]
 	if a.err == nil && a.status == "done" {
 		s.doneServed = true
 	}
@@ -502,10 +511,14 @@ func TestRunStarted_ASuccessfulStartIsToldFromAForeignJobsRun(t *testing.T) {
 		// The API goes away as OPNsense replaces its core package: busy is then all there is.
 		"a log that cannot be read with the backend busy": {
 			"previous", []progressAnswer{{err: errSim}}, []firmware.RunState{busy}, startedUnread},
+		// A log that reads is another job's until it carries the marker, an empty one
+		// included: 26.7.9's dashboard feed holds the lock and writes nothing (#230).
 		"an empty log with the backend busy": {
-			"previous", []progressAnswer{gap}, []firmware.RunState{busy}, startedUnread},
+			"previous", []progressAnswer{gap}, []firmware.RunState{busy}, notStarted},
 		"an empty log on a box that had no log": {
-			"", []progressAnswer{gap}, []firmware.RunState{busy}, startedUnread},
+			"", []progressAnswer{gap}, []firmware.RunState{busy}, notStarted},
+		"an empty log with the backend busy, then the marker": {
+			"", []progressAnswer{gap, gap, {status: "running", log: ours}}, []firmware.RunState{busy}, startedByMarker},
 		"a log that cannot be read with the backend ready": {
 			"previous", []progressAnswer{{err: errSim}}, []firmware.RunState{ready}, notStarted},
 		"an empty log with the backend ready": {
@@ -517,6 +530,59 @@ func TestRunStarted_ASuccessfulStartIsToldFromAForeignJobsRun(t *testing.T) {
 				t.Fatalf("runStarted = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// The previous run's log carries the request marker too, so a request is told
+// from it only by a baseline that was read. One read that fails is read again: the
+// request OPNsense drops must not be proven started by the previous run's log, and
+// its ***DONE*** judged as the update's end, a FAILED naming the target
+// (NDAgent-go#340).
+func TestAdvance_ABaselineThatFailsToReadOnceIsReadAgainBeforeTheRequest(t *testing.T) {
+	r := enrolledRig(t, aHotfixWindow, func(d *simDevice) { d.updateDropped = true })
+	dev := &scriptedBackend{
+		simDevice: r.dev,
+		baseline:  []progressAnswer{{err: errSim}, {status: "done", log: previousRunLog}},
+		progress:  []progressAnswer{{status: "done", log: previousRunLog}},
+		running:   []firmware.RunState{firmware.RunReady},
+	}
+	r.eng = r.engineOver(dev)
+
+	out := r.eng.Execute(context.Background(), Input{TaskID: "101", Payload: advancePayload(TrackFast, true, approve573), Started: r.now()})
+	r.checkOutcome(advancePayload(TrackFast, true, approve573), out)
+
+	wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	if n := r.dev.count("update"); n != 2 {
+		t.Errorf("the update was requested %d times, want 2: the dropped request is asked again", n)
+	}
+	if r.dev.Flavour() != pinAt573 {
+		t.Errorf("flavour %q: the pin should be back where it was", r.dev.Flavour())
+	}
+}
+
+// A baseline that never reads is a hold before anything is requested.
+func TestAdvance_ABaselineThatCannotBeReadIsAHoldWithNothingRequested(t *testing.T) {
+	r := enrolledRig(t, aHotfixWindow, func(d *simDevice) { d.updateDropped = true })
+	dev := &scriptedBackend{
+		simDevice: r.dev,
+		baseline:  []progressAnswer{{err: errSim}},
+		progress:  []progressAnswer{{status: "done", log: previousRunLog}},
+		running:   []firmware.RunState{firmware.RunReady},
+	}
+	r.eng = r.engineOver(dev)
+
+	out := r.eng.Execute(context.Background(), Input{TaskID: "101", Payload: advancePayload(TrackFast, true, approve573), Started: r.now()})
+	r.checkOutcome(advancePayload(TrackFast, true, approve573), out)
+
+	wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	if n := r.dev.count("update"); n != 0 {
+		t.Errorf("the update was requested %d times without a baseline", n)
+	}
+	if r.dev.Flavour() != pinAt573 {
+		t.Errorf("flavour %q: the pin should be back where it was", r.dev.Flavour())
+	}
+	if st := r.state(); !st.Pinned || st.Pending != nil || st.PinnedFlavour != pinAt573 {
+		t.Errorf("record %+v", st)
 	}
 }
 

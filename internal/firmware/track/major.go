@@ -864,7 +864,8 @@ func (e *Engine) judgeHop(ctx context.Context, o *op, meta firmware.Meta) hopVer
 		return wait("OPNsense is still running a firmware job")
 	}
 
-	ev := hopEvidence{Job: o.job, Meta: meta, State: stage, Progress: e.progressLog(ctx)}
+	progress, _ := e.progressLog(ctx)
+	ev := hopEvidence{Job: o.job, Meta: meta, State: stage, Progress: progress}
 	if meta.BootTime > 0 {
 		if boot, err := e.bootTime(); err == nil {
 			ev.BootKnown = true
