@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdefense-io/ndagent/internal/firmware"
 	"github.com/netdefense-io/ndagent/internal/opnapi"
 )
 
@@ -61,6 +62,48 @@ var refIDPattern = regexp.MustCompile(`^[0-9a-f]{13}$`)
 type trustLab struct {
 	client  *opnapi.Client
 	outputs []string
+}
+
+// guardsCAs reports whether the device refuses to delete a CA another object
+// names as its issuer, as OPNsense does from 26.7.11 on.
+func (l *trustLab) guardsCAs(t *testing.T) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	release, err := l.client.InstalledRelease(ctx)
+	if err != nil || release.Raw == "" {
+		t.Fatalf("reading the installed release: %q, %v", release.Raw, err)
+	}
+	// Community numbering: the lab devices run the community edition.
+	return firmware.CompareVersions(release.Raw, "26.7.11") >= 0
+}
+
+// removeHandMadeCA deletes a CA an operator made. Where the device guards a CA
+// a certificate names, the operator replaces its content first, which makes
+// OPNsense link that certificate to another CA; relinked reports that path.
+func (l *trustLab) removeHandMadeCA(t *testing.T, uuid string, guarded bool) (relinked bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if guarded {
+		other := newTestCA(t, "nd-itest unrelated CA", nil, nil)
+		if err := l.client.SetTrustCA(ctx, uuid, opnapi.TrustCAWrite{Descr: "nd-itest unrelated CA", CrtPEM: other.certPEM}); err != nil {
+			t.Fatalf("replacing the hand-made CA %s: %v", uuid, err)
+		}
+	}
+	if err := l.client.DeleteTrust(ctx, opnapi.TrustCA, uuid); err != nil {
+		t.Fatalf("deleting the hand-made CA %s: %v", uuid, err)
+	}
+	return guarded
+}
+
+// relinkedAction is what the next sync does to a certificate whose hand-made
+// issuer went: the device linked it already, or the sync writes it again.
+func relinkedAction(relinked bool) string {
+	if relinked {
+		return "unchanged"
+	}
+	return "updated"
 }
 
 type trustStore struct {
@@ -135,6 +178,7 @@ func TestIntegration_TrustFamily(t *testing.T) {
 	logs := captureLogs(t)
 	lab := &trustLab{client: integrationClient(t)}
 	calls := recordConfigctl(t)
+	guarded := lab.guardsCAs(t)
 
 	before := lab.read(t)
 	for uuid, o := range before.cas {
@@ -419,11 +463,9 @@ func TestIntegration_TrustFamily(t *testing.T) {
 			t.Errorf("the renewal was not written as it stood: caref %q", stored.CARef)
 		}
 
-		// Deleting a CA re-links nothing; the next sync writes the host again
-		// and OPNsense links it to the root.
-		if err := lab.client.DeleteTrust(ctx, opnapi.TrustCA, itLookalike); err != nil {
-			t.Fatalf("deleting the look-alike CA: %v", err)
-		}
+		// Once the look-alike goes, the next sync writes the host the payload
+		// names, and OPNsense links it to the root.
+		lab.removeHandMadeCA(t, itLookalike, guarded)
 		out = lab.sync(t, payload(renewedRoot, renewedHost), false, "")
 		assertItems(t, out.Result,
 			"trust_ca "+rootName+" unchanged success",
@@ -550,14 +592,12 @@ func TestIntegration_TrustFamily(t *testing.T) {
 			"trust_cert "+acmeLeafName+" blocked blocked TRUST_ISSUER_MISLINKED",
 		)
 
-		if err := lab.client.DeleteTrust(ctx, opnapi.TrustCA, itRootCopy); err != nil {
-			t.Fatalf("deleting the copy: %v", err)
-		}
+		relinked := lab.removeHandMadeCA(t, itRootCopy, guarded)
 		out = lab.sync(t, acmePayload, false, "")
 		assertItems(t, out.Result,
 			"trust_ca "+acmeRootName+" unchanged success",
 			"trust_ca "+acmeInterName+" unchanged success",
-			"trust_cert "+acmeLeafName+" updated success",
+			"trust_cert "+acmeLeafName+" "+relinkedAction(relinked)+" success",
 		)
 		store = lab.read(t)
 		if got, want := store.certs[itAcmeLeaf].CARef, store.cas[itAcmeInter].RefID; got != want {
@@ -597,6 +637,27 @@ func TestIntegration_TrustFamily(t *testing.T) {
 		}
 
 		kept := trustPayload(caSnippet(itDupOlder, dupOlderName, dupOlder), certSnippet(itDupLeaf, dupLeafName, dupLeaf))
+		if guarded {
+			// The device keeps the newer copy while the leaf names it, and
+			// keeps linking the leaf to it; it goes with the leaf.
+			for pass := 0; pass < 2; pass++ {
+				out = lab.sync(t, kept, false, "")
+				assertItems(t, out.Result,
+					"trust_ca "+dupOlderName+" unchanged success",
+					"trust_cert "+dupLeafName+" unchanged success",
+					"trust_ca "+dupNewerName+" retained blocked TRUST_IN_USE",
+				)
+			}
+			out = lab.sync(t, trustPayload(caSnippet(itDupOlder, dupOlderName, dupOlder)), false, "")
+			assertItems(t, out.Result,
+				"trust_ca "+dupOlderName+" unchanged success",
+				"trust_cert "+dupLeafName+" deleted success",
+				"trust_ca "+dupNewerName+" deleted success",
+			)
+			out = lab.sync(t, trustPayload(), false, "")
+			assertItems(t, out.Result, "trust_ca "+dupOlderName+" deleted success")
+			return
+		}
 		out = lab.sync(t, kept, false, "")
 		assertItems(t, out.Result,
 			"trust_ca "+dupOlderName+" unchanged success",

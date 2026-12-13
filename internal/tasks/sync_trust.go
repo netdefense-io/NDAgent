@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
 	"unicode"
@@ -1108,7 +1109,7 @@ func (r *trustRun) hasOrphans(kind opnapi.TrustKind, desired map[string]bool) bo
 // removeOrphans removes the managed objects of a kind the payload no longer
 // names, unless something still uses them. OPNsense refuses to delete a
 // certificate a setting names (references from other certificates and local
-// accounts aside) and does not guard a CA at all, so the agent checks both.
+// accounts aside), and a CA only from 26.7.11 on, so the agent checks both.
 func (r *trustRun) removeOrphans(kind opnapi.TrustKind, desired map[string]bool) {
 	resultType := trustTypeCA
 	if kind == opnapi.TrustCert {
@@ -1146,6 +1147,18 @@ func (r *trustRun) removeOrphans(kind opnapi.TrustKind, desired map[string]bool)
 		}
 		r.changed = true
 		if err := r.client.DeleteTrust(r.ctx, kind, obj.UUID); err != nil {
+			// A CA whose copy stays is deleted while objects still name it as
+			// their issuer (usersOf reports every link otherwise); from 26.7.11
+			// on OPNsense refuses that with a 500, and keeps linking them to
+			// it, so it stays until they go.
+			var apiErr *opnapi.TrustAPIError
+			if linked := r.linkedTo(kind, obj); len(linked) > 0 && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusInternalServerError {
+				logging.Named("SYNC_API").Warnw("Trust: the firewall keeps a CA in use", "type", resultType, "uuid", obj.UUID, "error", err)
+				r.fail(SyncAPIItemResult{Type: resultType, UUID: obj.UUID, Name: obj.Descr, Action: "retained", Status: "blocked", Code: trustCodeInUse,
+					Error: fmt.Sprintf("%s: %s was not removed: the firewall records it as the issuer of %s and does not delete a CA in use (%v). Keep it in the payload, or remove what names it, then sync again",
+						trustCodeInUse, label, strings.Join(linked, ", "), err)})
+				continue
+			}
 			logging.Named("SYNC_API").Errorw("Trust: delete refused", "type", resultType, "uuid", obj.UUID, "error", err)
 			r.fail(SyncAPIItemResult{Type: resultType, UUID: obj.UUID, Name: obj.Descr, Action: "delete", Status: "error",
 				Error: fmt.Sprintf("%s: the firewall refused the delete (%v)", label, err)})
@@ -1243,6 +1256,25 @@ func (r *trustRun) usersOf(kind opnapi.TrustKind, obj opnapi.TrustObject) ([]str
 		}
 	}
 	return users, true
+}
+
+// linkedTo names the certificates and CAs whose recorded issuer is a CA.
+func (r *trustRun) linkedTo(kind opnapi.TrustKind, obj opnapi.TrustObject) []string {
+	if kind != opnapi.TrustCA || obj.RefID == "" {
+		return nil
+	}
+	var linked []string
+	for _, cert := range r.certs {
+		if cert.CARef == obj.RefID {
+			linked = append(linked, fmt.Sprintf("certificate %q", cert.Descr))
+		}
+	}
+	for _, ca := range r.cas {
+		if ca.UUID != obj.UUID && ca.CARef == obj.RefID {
+			linked = append(linked, fmt.Sprintf("CA %q", ca.Descr))
+		}
+	}
+	return linked
 }
 
 // copyStays reports whether another CA with obj's subject and key stays on

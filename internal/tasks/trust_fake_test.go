@@ -202,6 +202,9 @@ type fakeTrust struct {
 	storeOther map[string]string
 	// keepCAref makes a cert set ignore the caref it was sent.
 	keepCAref bool
+	// guardCAs refuses to delete a CA another object names as its issuer,
+	// as OPNsense does from 26.7.11 on.
+	guardCAs bool
 
 	server *httptest.Server
 	client *opnapi.Client
@@ -608,12 +611,26 @@ func (f *fakeTrust) del(w http.ResponseWriter, r *http.Request, kind opnapi.Trus
 	list := f.list(kind)
 	for i, obj := range *list {
 		if obj.uuid == uuid {
+			if kind == opnapi.TrustCA && f.guardCAs && f.namedAsIssuer(obj) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errorMessage":"CA in use","errorTitle":"CA in use"}`))
+				return
+			}
 			*list = append((*list)[:i], (*list)[i+1:]...)
 			_ = json.NewEncoder(w).Encode(map[string]string{"result": "deleted"})
 			return
 		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"result": "not found"})
+}
+
+func (f *fakeTrust) namedAsIssuer(ca *fakeTrustObject) bool {
+	for _, obj := range append(append([]*fakeTrustObject(nil), f.cas...), f.certs...) {
+		if obj != ca && ca.refid != "" && obj.caref == ca.refid {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeTrust) writeLog() []string {

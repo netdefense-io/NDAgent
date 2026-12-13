@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -423,6 +424,63 @@ func TestExecuteSyncTrust_DropsTheNewerCopyOfACA(t *testing.T) {
 	}
 	out = runTrust(t, f, payload, false, f.configXML(t, ""))
 	assertItems(t, out.Result, "trust_ca Corp Root CA unchanged success", "trust_cert fw1 unchanged success")
+}
+
+// From 26.7.11 on OPNsense refuses to delete a CA a certificate names as its
+// issuer and links the certificate to the newest copy, so the newer copy stays
+// and is reported on every pass; once the certificate goes, so does the copy.
+func TestExecuteSyncTrust_KeepsTheNewerCopyOfACAThatTheFirewallGuards(t *testing.T) {
+	p := newTrustPKI(t)
+	f := newFakeTrust(t)
+	f.guardCAs = true
+	recordConfigctl(t)
+	f.add(opnapi.TrustCA, uuidRootCA, "Corp Root CA", p.root.certPEM, "", "")
+	f.add(opnapi.TrustCA, uuidOrphanCA, "Corp Root CA again", newTestCA(t, "Corp Root CA", nil, p.root.key).certPEM, "", "")
+	f.add(opnapi.TrustCert, uuidHostCert, "fw1", p.host.certPEM, p.host.keyPEM, "")
+	f.linkCaRefs("")
+	payload := trustPayload(caSnippet(uuidRootCA, "Corp Root CA", p.root), certSnippet(uuidHostCert, "fw1", p.host))
+
+	for pass := 0; pass < 2; pass++ {
+		out := runTrust(t, f, payload, false, f.configXML(t, ""))
+		assertItems(t, out.Result,
+			"trust_ca Corp Root CA unchanged success",
+			"trust_cert fw1 unchanged success",
+			"trust_ca Corp Root CA again retained blocked TRUST_IN_USE",
+		)
+		if msg := out.Result.Results[2].Error; !strings.Contains(msg, `the issuer of certificate "fw1"`) {
+			t.Errorf("the refusal does not name the certificate: %q", msg)
+		}
+	}
+	if f.find(opnapi.TrustCA, uuidOrphanCA) == nil {
+		t.Fatal("the guarded copy is gone")
+	}
+
+	out := runTrust(t, f, trustPayload(caSnippet(uuidRootCA, "Corp Root CA", p.root)), false, f.configXML(t, ""))
+	assertItems(t, out.Result,
+		"trust_ca Corp Root CA unchanged success",
+		"trust_cert fw1 deleted success",
+		"trust_ca Corp Root CA again deleted success",
+	)
+}
+
+// Only OPNsense's refusal (a 500) keeps a linked copy as in use; any other
+// failure of the delete is reported as one.
+func TestExecuteSyncTrust_AFailedDeleteOfALinkedCopyIsAnError(t *testing.T) {
+	p := newTrustPKI(t)
+	f := newFakeTrust(t)
+	recordConfigctl(t)
+	f.add(opnapi.TrustCA, uuidRootCA, "Corp Root CA", p.root.certPEM, "", "")
+	f.add(opnapi.TrustCA, uuidOrphanCA, "Corp Root CA again", newTestCA(t, "Corp Root CA", nil, p.root.key).certPEM, "", "")
+	f.add(opnapi.TrustCert, uuidHostCert, "fw1", p.host.certPEM, p.host.keyPEM, "")
+	f.linkCaRefs("")
+	f.failDel[uuidOrphanCA] = fakeFailure{status: http.StatusBadGateway, body: "bad gateway"}
+
+	out := runTrust(t, f, trustPayload(caSnippet(uuidRootCA, "Corp Root CA", p.root), certSnippet(uuidHostCert, "fw1", p.host)), false, f.configXML(t, ""))
+	assertItems(t, out.Result,
+		"trust_ca Corp Root CA unchanged success",
+		"trust_cert fw1 unchanged success",
+		"trust_ca Corp Root CA again delete error",
+	)
 }
 
 // A CA whose issuer is on the device while OPNsense records none for it (its
