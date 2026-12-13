@@ -79,6 +79,8 @@ type trustConfig struct {
 	// issued maps a refid to the refids of the CAs and certificates that
 	// name it as their issuer.
 	issued map[string][]string
+	// crls maps a CA's refid to the descriptions of the CRLs it issued.
+	crls map[string][]string
 	// byRef indexes every element whose text names a refid.
 	byRef map[string][]*xmlNode
 }
@@ -149,12 +151,18 @@ func parseXMLTree(r io.Reader) (*xmlNode, error) {
 }
 
 func newTrustConfig(root *xmlNode) *trustConfig {
-	cfg := &trustConfig{root: root, issued: map[string][]string{}, byRef: map[string][]*xmlNode{}}
+	cfg := &trustConfig{root: root, issued: map[string][]string{}, crls: map[string][]string{}, byRef: map[string][]*xmlNode{}}
 	for _, obj := range root.children {
-		if !trustObjectElements[obj.name] || obj.name == "crl" {
+		if !trustObjectElements[obj.name] {
 			continue
 		}
 		ref, issuer := obj.child("refid"), obj.child("caref")
+		if obj.name == "crl" {
+			if issuer != nil && issuer.text != "" {
+				cfg.crls[issuer.text] = append(cfg.crls[issuer.text], describedAs(obj))
+			}
+			continue
+		}
 		if ref != nil && ref.text != "" && issuer != nil && issuer.text != "" && issuer.text != ref.text {
 			cfg.issued[issuer.text] = append(cfg.issued[issuer.text], ref.text)
 		}

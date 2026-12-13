@@ -135,10 +135,10 @@ $json = isset($opts['json']);
  * credentials in config.xml.
  *
  * Model validation is deliberately NOT run here: token and deviceId are
- * Required=Y with a UUID mask, so an empty value fails validation by
- * design. That constraint exists to stop a half-configured device being
- * saved from the GUI; it must not stop a decommissioned device being
- * emptied. The plugin package is uninstalled seconds later anyway.
+ * required while the agent is enabled, a rule that exists to stop a
+ * half-configured device being saved from the GUI; no validation may stop a
+ * decommissioned device being emptied. The plugin package is uninstalled
+ * seconds later anyway.
  *
  * Idempotent: already-empty fields report cleared:false and still exit 0.
  */

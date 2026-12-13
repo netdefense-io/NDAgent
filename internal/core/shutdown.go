@@ -66,13 +66,30 @@ func (s *ShutdownCoordinator) Done() {
 	s.wg.Done()
 }
 
-// SetupSignalHandlers registers signal handlers for SIGINT and SIGTERM.
+// SetupSignalHandlers registers signal handlers for SIGINT, SIGTERM and
+// SIGHUP. Under its daemon(8) supervisor the agent ignores SIGHUP: it has no
+// configuration reload, and the default action would kill it until daemon(8)
+// starts it again. Started any other way, SIGHUP is its terminal going away
+// and shuts it down, so a run by hand cannot outlive the session as a second
+// agent. A SIGHUP already ignored at start (nohup) stays ignored. Caught rather
+// than ignored, so the processes the agent starts still get the default action.
 func (s *ShutdownCoordinator) SetupSignalHandlers() {
+	signals := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	pid, _ := supervisorPID()
+	supervised := pid != 0
+
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sigChan, signals...)
 
 	go func() {
 		for sig := range sigChan {
+			if sig == syscall.SIGHUP && supervised {
+				logging.Named("shutdown").Info("SIGHUP ignored: restart the service to apply a configuration change")
+				continue
+			}
 			s.onSignal(sig)
 		}
 	}()
@@ -81,7 +98,7 @@ func (s *ShutdownCoordinator) SetupSignalHandlers() {
 // forceExit ends the process; tests replace it.
 var forceExit = os.Exit
 
-// onSignal handles one SIGINT or SIGTERM. The first starts a graceful
+// onSignal handles one SIGINT, SIGTERM or SIGHUP. The first starts a graceful
 // shutdown, or lets the one the agent already started go on: the SIGTERM the
 // supervisor forwards when Stop ends the supervision arrives during it. A
 // second signal forces the exit.

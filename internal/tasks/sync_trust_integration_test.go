@@ -4,11 +4,18 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
+	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -106,6 +113,68 @@ func relinkedAction(relinked bool) string {
 	return "updated"
 }
 
+// crlCall posts to the device's CRL API, which the agent's client does not
+// cover, and decodes the answer.
+func (l *trustLab) crlCall(t *testing.T, path string, body interface{}) map[string]interface{} {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(os.Getenv("OPNSENSE_API_URL"), "/")+"/trust/crl/"+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth(os.Getenv("OPNSENSE_API_KEY"), os.Getenv("OPNSENSE_API_SECRET"))
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("crl %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	var out map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("crl %s: HTTP %d, %v", path, resp.StatusCode, err)
+	}
+	return out
+}
+
+// addCRL imports a CRL the CA issued, for the CA with this refid, the way an
+// operator imports an existing one.
+func (l *trustLab) addCRL(t *testing.T, ca *testCA, caref, descr string) {
+	t.Helper()
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number: big.NewInt(1), ThisUpdate: time.Now().Add(-time.Hour), NextUpdate: time.Now().Add(24 * time.Hour),
+	}, ca.cert, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der}))
+	out := l.crlCall(t, "set/"+caref, map[string]interface{}{"crl": map[string]string{"crlmethod": "existing", "descr": descr, "text": text, "lifetime": "1"}})
+	if out["status"] != "saved" {
+		t.Fatalf("importing the CRL: %v", out)
+	}
+}
+
+// crlMirror is the CRLs of the device as config.xml holds them: the search
+// lists one per CA, with the CA's refid.
+func (l *trustLab) crlMirror(t *testing.T) string {
+	t.Helper()
+	out := l.crlCall(t, "search", map[string]interface{}{"rowCount": -1})
+	rows, _ := out["rows"].([]interface{})
+	var b strings.Builder
+	for _, r := range rows {
+		row, _ := r.(map[string]interface{})
+		if descr, _ := row["crl_descr"].(string); descr != "" {
+			fmt.Fprintf(&b, "<crl><caref>%s</caref><descr>%s</descr></crl>\n", row["refid"], descr)
+		}
+	}
+	return b.String()
+}
+
 type trustStore struct {
 	cas, certs map[string]opnapi.TrustObject
 }
@@ -139,6 +208,7 @@ func (l *trustLab) sync(t *testing.T, payload map[string]interface{}, rejectDang
 			fmt.Fprintf(&mirror, "<%s uuid=%q><refid>%s</refid><caref>%s</caref></%s>\n", kind, obj.UUID, obj.RefID, obj.CARef, kind)
 		}
 	}
+	mirror.WriteString(l.crlMirror(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	out := executeSyncTrust(ctx, l.client, parseAPITrustContent(payload), rejectDangerous, writeConfigXML(t, mirror.String()+configXML))
@@ -618,6 +688,7 @@ func TestIntegration_TrustFamily(t *testing.T) {
 	dupNewerSame := newTestCA(t, name("Dup Root"), nil, dupOlder.key)
 	dupLeaf := dupOlder.issue(t, "dup.itest.example.net", false)
 	dupOlderName, dupNewerName, dupLeafName := name("Dup Root"), name("Dup Root again"), name("Dup leaf")
+	dupCRLName := name("Dup CRL")
 	leaves = append(leaves, dupLeaf, testLeaf{certPEM: dupOlder.certPEM}, testLeaf{certPEM: dupNewerSame.certPEM})
 
 	t.Run("two copies of a CA: dropping the newer one", func(t *testing.T) {
@@ -648,10 +719,32 @@ func TestIntegration_TrustFamily(t *testing.T) {
 					"trust_ca "+dupNewerName+" retained blocked TRUST_IN_USE",
 				)
 			}
-			out = lab.sync(t, trustPayload(caSnippet(itDupOlder, dupOlderName, dupOlder)), false, "")
+			// A CRL the newer copy issued keeps it too, once the leaf goes.
+			newerRef := lab.read(t).cas[itDupNewer].RefID
+			lab.addCRL(t, dupNewerSame, newerRef, dupCRLName)
+			crlGone := false
+			t.Cleanup(func() {
+				if !crlGone {
+					lab.crlCall(t, "del/"+newerRef, map[string]string{})
+				}
+			})
+			olderOnly := trustPayload(caSnippet(itDupOlder, dupOlderName, dupOlder))
+			out = lab.sync(t, olderOnly, false, "")
 			assertItems(t, out.Result,
 				"trust_ca "+dupOlderName+" unchanged success",
 				"trust_cert "+dupLeafName+" deleted success",
+				"trust_ca "+dupNewerName+" retained blocked TRUST_IN_USE",
+			)
+			if msg := out.Result.Results[2].Error; !strings.Contains(msg, fmt.Sprintf("the issuer of CRL %q", dupCRLName)) {
+				t.Errorf("the refusal does not name the CRL: %q", msg)
+			}
+			if out := lab.crlCall(t, "del/"+newerRef, map[string]string{}); out["status"] != "deleted" {
+				t.Fatalf("deleting the CRL: %v", out)
+			}
+			crlGone = true
+			out = lab.sync(t, olderOnly, false, "")
+			assertItems(t, out.Result,
+				"trust_ca "+dupOlderName+" unchanged success",
 				"trust_ca "+dupNewerName+" deleted success",
 			)
 			out = lab.sync(t, trustPayload(), false, "")

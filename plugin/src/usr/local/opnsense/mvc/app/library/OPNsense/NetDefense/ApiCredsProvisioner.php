@@ -197,10 +197,10 @@ class ApiCredsProvisioner
         $userMdl->serializeToConfig(false, true);
 
         // Write apiKey/apiSecret/apiConfigured directly into the config XML
-        // rather than going through the Settings model. The model marks
-        // token + deviceId as Required=Y, but the unattended-install path
-        // may set those in the same transaction (or they may be empty for a
-        // standalone web-UI "Setup API" click). Direct XML write bypasses
+        // rather than going through the Settings model. The model requires
+        // token + deviceId once the agent is enabled, but the
+        // unattended-install path may set those in the same transaction (or
+        // they may be empty for a standalone web-UI "Setup API" click). Direct XML write bypasses
         // that validation; the model's Apply path validates on the next
         // user-driven save.
         $config = Config::getInstance()->object();

@@ -463,6 +463,52 @@ func TestExecuteSyncTrust_KeepsTheNewerCopyOfACAThatTheFirewallGuards(t *testing
 	)
 }
 
+// A CRL names the CA that issued it, and from 26.7.11 on OPNsense refuses to
+// delete a CA a CRL names. The newer copy a CRL names stays, reported with the
+// CRL, until the CRL goes.
+func TestExecuteSyncTrust_KeepsTheNewerCopyOfACAThatACRLNames(t *testing.T) {
+	p := newTrustPKI(t)
+	f := newFakeTrust(t)
+	f.guardCAs = true
+	recordConfigctl(t)
+	f.add(opnapi.TrustCA, uuidRootCA, "Corp Root CA", p.root.certPEM, "", "")
+	f.add(opnapi.TrustCA, uuidOrphanCA, "Corp Root CA again", newTestCA(t, "Corp Root CA", nil, p.root.key).certPEM, "", "")
+	f.crls = []fakeCRL{{descr: "Corp CRL", caref: f.find(opnapi.TrustCA, uuidOrphanCA).refid}}
+	payload := trustPayload(caSnippet(uuidRootCA, "Corp Root CA", p.root))
+
+	out := runTrust(t, f, payload, false, f.configXML(t, ""))
+	assertItems(t, out.Result,
+		"trust_ca Corp Root CA unchanged success",
+		"trust_ca Corp Root CA again retained blocked TRUST_IN_USE",
+	)
+	if msg := out.Result.Results[1].Error; !strings.Contains(msg, `the issuer of CRL "Corp CRL"`) {
+		t.Errorf("the refusal does not name the CRL: %q", msg)
+	}
+
+	f.crls = nil
+	out = runTrust(t, f, payload, false, f.configXML(t, ""))
+	assertItems(t, out.Result,
+		"trust_ca Corp Root CA unchanged success",
+		"trust_ca Corp Root CA again deleted success",
+	)
+}
+
+// A CA no copy of which stays is kept while a CRL names it: OPNsense counts the
+// CRL in the CA's refcount, on every release.
+func TestExecuteSyncTrust_KeepsACAThatACRLNames(t *testing.T) {
+	p := newTrustPKI(t)
+	f := newFakeTrust(t)
+	recordConfigctl(t)
+	f.add(opnapi.TrustCA, uuidOrphanCA, "Corp Root CA", p.root.certPEM, "", "")
+	f.crls = []fakeCRL{{descr: "Corp CRL", caref: f.find(opnapi.TrustCA, uuidOrphanCA).refid}}
+
+	out := runTrust(t, f, trustPayload(), false, f.configXML(t, ""))
+	assertItems(t, out.Result, "trust_ca Corp Root CA retained blocked TRUST_IN_USE")
+	if got := f.writeLog(); len(got) != 0 {
+		t.Errorf("writes: %v", got)
+	}
+}
+
 // Only OPNsense's refusal (a 500) keeps a linked copy as in use; any other
 // failure of the delete is reported as one.
 func TestExecuteSyncTrust_AFailedDeleteOfALinkedCopyIsAnError(t *testing.T) {

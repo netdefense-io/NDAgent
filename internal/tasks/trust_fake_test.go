@@ -205,10 +205,14 @@ type fakeTrust struct {
 	// guardCAs refuses to delete a CA another object names as its issuer,
 	// as OPNsense does from 26.7.11 on.
 	guardCAs bool
+	// crls are the device's CRLs, which only config.xml lists.
+	crls []fakeCRL
 
 	server *httptest.Server
 	client *opnapi.Client
 }
+
+type fakeCRL struct{ descr, caref string }
 
 type fakeFailure struct {
 	status int
@@ -384,6 +388,11 @@ func (f *fakeTrust) row(kind opnapi.TrustKind, obj *fakeTrustObject, get bool) m
 				}
 			}
 		}
+		for _, crl := range f.crls {
+			if crl.caref == obj.refid {
+				count++
+			}
+		}
 		row["refcount"] = fmt.Sprint(count)
 	} else {
 		row["in_use"] = map[bool]string{true: "1", false: "0"}[obj.inUse]
@@ -537,6 +546,9 @@ func (f *fakeTrust) configXML(t *testing.T, body string) string {
 			fmt.Fprintf(&b, "<%s uuid=%q><refid>%s</refid><descr>%s</descr><caref>%s</caref></%s>\n", kind, obj.uuid, obj.refid, obj.descr, obj.caref, kind)
 		}
 	}
+	for i, crl := range f.crls {
+		fmt.Fprintf(&b, "<crl><refid>66f0c0000000%d</refid><text>LS0t</text><caref>%s</caref><descr>%s</descr><crlmethod>existing</crlmethod></crl>\n", i, crl.caref, crl.descr)
+	}
 	f.mu.Unlock()
 	return writeConfigXML(t, b.String()+body)
 }
@@ -627,6 +639,11 @@ func (f *fakeTrust) del(w http.ResponseWriter, r *http.Request, kind opnapi.Trus
 func (f *fakeTrust) namedAsIssuer(ca *fakeTrustObject) bool {
 	for _, obj := range append(append([]*fakeTrustObject(nil), f.cas...), f.certs...) {
 		if obj != ca && ca.refid != "" && obj.caref == ca.refid {
+			return true
+		}
+	}
+	for _, crl := range f.crls {
+		if ca.refid != "" && crl.caref == ca.refid {
 			return true
 		}
 	}

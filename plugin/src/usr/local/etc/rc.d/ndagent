@@ -28,8 +28,8 @@
 name=ndagent
 rcvar=ndagent_enable
 
-# The Go binary only installs handlers for SIGINT/SIGTERM (see
-# internal/core/shutdown.go) -- it does not catch SIGHUP, and rc.subr's
+# The agent has no configuration reload and ignores SIGHUP (see
+# internal/core/shutdown.go), and rc.subr's
 # default reload_cmd sends `kill -HUP $rc_pid` to the daemon(8) supervisor,
 # which ignores it, so a reload would change nothing. Override reload to do
 # a full restart instead -- config changes always require a fresh process

@@ -11,12 +11,26 @@
         <token type="TextField">
             <mask>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/</mask>
             <ValidationMessage>Registration Token must be a valid UUID format</ValidationMessage>
-            <Required>Y</Required>
+            <Constraints>
+                <check001>
+                    <ValidationMessage>Registration Token is required when the agent is enabled</ValidationMessage>
+                    <type>SetIfConstraint</type>
+                    <field>enabled</field>
+                    <check>1</check>
+                </check001>
+            </Constraints>
         </token>
         <deviceId type="TextField">
             <mask>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/</mask>
             <ValidationMessage>Device ID must be a valid UUID format</ValidationMessage>
-            <Required>Y</Required>
+            <Constraints>
+                <check001>
+                    <ValidationMessage>Device ID is required when the agent is enabled</ValidationMessage>
+                    <type>SetIfConstraint</type>
+                    <field>enabled</field>
+                    <check>1</check>
+                </check001>
+            </Constraints>
         </deviceId>
         <serverAddress type="TextField">
             <Default>https://hub.netdefense.io</Default>

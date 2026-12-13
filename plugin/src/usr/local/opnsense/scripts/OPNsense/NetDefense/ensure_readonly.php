@@ -26,8 +26,10 @@
  * upgrade.
  *
  * This script is invoked directly from the +MANIFEST post-install hook
- * after configd restarts, so it runs on every `pkg install` AND every
- * `pkg upgrade` — not just on fresh installs. That makes READONLY_PRIVS
+ * after configd restarts and before run_migrations.php (whose save of a
+ * node below the model's version would write the defaults first), so it
+ * runs on every `pkg install` AND every `pkg upgrade` — not just on fresh
+ * installs. That makes READONLY_PRIVS
  * the single source of truth for the read-only ACL: edit the constant,
  * ship a new package, and the updated priv set is reconciled on every
  * device at next upgrade without any manual intervention.
@@ -157,9 +159,8 @@ try {
 
     // Persist per-field defaults to config.xml when the plugin is
     // configured (token present) but a given field's XML node is absent.
-    // We write the node directly rather than calling serializeToConfig()
-    // to avoid rewriting every Settings field (which would overwrite an
-    // unconfigured install's required-but-empty fields).
+    // We write the node directly rather than calling serializeToConfig(),
+    // which would rewrite every Settings field.
     $cfg = Config::getInstance()->object();
     $isConfigured = isset($cfg->OPNsense->netdefense->settings)
         && (string)$cfg->OPNsense->netdefense->settings->token !== '';
@@ -190,6 +191,8 @@ try {
     // The old node is left in place rather than removed: it is inert once the
     // template stops reading it, and leaving it makes a downgrade to an
     // earlier plugin build behave correctly instead of reverting to defaults.
+    // Any save of the Settings model drops it (a GUI Apply, or the migration
+    // of a node below the model's version that the hook runs next).
     if (
         isset($cfg->OPNsense->netdefense->settings->rejectDangerousSnippets)
         && !isset($cfg->OPNsense->netdefense->settings->allowAllSnippetContent)
