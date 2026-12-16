@@ -71,7 +71,7 @@ func TestMajorCrash_AnAgentStoppedBeforeTheRunWasRecordedHoldsAsTheOrdinaryStep(
 				t.Fatal("not resolved")
 			}
 			r.checkOutcome(p, out)
-			wantOrdinary(t, wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed))
+			wantOrdinary(t, wantHeld(t, out, "held_check_failed/update_not_settled"))
 			if r.dev.posts() != 0 {
 				t.Errorf("%d requests", r.dev.posts())
 			}
@@ -100,7 +100,7 @@ func TestMajorCrash_ABootEnvironmentMadeBeforeAStopIsReusedByTheNextAttempt(t *t
 		}
 		d.hop.stage0 = "abort"
 	})
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	r.dev.do(func(d *simDevice) {
 		if len(d.hop.bes) != 1 || d.hop.bes[0].Name != "ndagent-pre-26.7" {
 			t.Errorf("environments %+v: the next attempt should reuse the recorded one", d.hop.bes)
@@ -132,7 +132,7 @@ func TestMajorCrash_AnAgentStoppedBeforeTheRequestReachedOPNsenseHoldsAsTheHop(t
 		t.Fatal("not resolved")
 	}
 	r.checkOutcome(p, out)
-	wantHop(t, wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed), NoteBootEnvironmentMade)
+	wantHop(t, wantHeld(t, out, "held_check_failed/update_not_settled"), NoteBootEnvironmentMade)
 	if st := r.state(); st.Pending != nil || st.PinnedFlavour != "26.1/MINT/26.1.11/latest" {
 		t.Errorf("record %+v: the move is unmarked and the pin is where it was", st)
 	}
@@ -217,7 +217,7 @@ func TestMajorCrash_APowerCutBeforeTheUpgradeLandedIsHeldAsAbortedAfterTheLogsWe
 				t.Fatal("not resolved")
 			}
 			r.checkOutcome(p, out)
-			wantHop(t, wantResult(t, out, OutcomeHeld, ReasonHeldUpgradeAborted), NoteBootEnvironmentMade)
+			wantHop(t, wantHeld(t, out, "held_upgrade_aborted/upgrade_aborted"), NoteBootEnvironmentMade)
 
 			if ha := r.state().HopAborts; ha == nil || ha.Streak != 1 {
 				t.Errorf("aborts %+v", ha)
@@ -259,7 +259,7 @@ func TestMajorCrash_TheDiskFullTextOnlyTheUpdateLogKeepsStillMakesItAFullDisk(t 
 	if !done {
 		t.Fatal("not resolved")
 	}
-	wantHop(t, wantResult(t, out, OutcomeHeld, ReasonHeldInsufficientSpace), NoteBootEnvironmentMade)
+	wantHop(t, wantHeld(t, out, "held_insufficient_space/ran_out_of_space"), NoteBootEnvironmentMade)
 	if ha := r.state().HopAborts; ha != nil {
 		t.Errorf("aborts %+v: a full disk is no abort", ha)
 	}
@@ -402,7 +402,7 @@ func TestMajorCrash_AMixedSystemIsFailedAndLeftAloneUntilItIsWhole(t *testing.T)
 
 	// The next window answers a hold, which is no evidence and clears no failure.
 	next := advancePayload(TrackFast, true, map[string]string{"26.7": "26.7.1"})
-	wantOrdinary(t, wantResult(t, r.run(next), OutcomeHeld, ReasonHeldUnexpectedPlan))
+	wantOrdinary(t, wantHeld(t, r.run(next), "held_unexpected_plan/upgrade_incomplete"))
 	if got := r.dev.Flavour(); got != oldPin {
 		t.Fatalf("flavour %q", got)
 	}
@@ -448,7 +448,7 @@ func TestMajorCrash_TheEnrollClearsALandingNote(t *testing.T) {
 			t.Fatalf("record %+v: no landing note", st)
 		}
 		next := advancePayload(TrackFast, true, map[string]string{"26.7": "26.7.1"})
-		wantOrdinary(t, wantResult(t, r.run(next), OutcomeHeld, ReasonHeldUnexpectedPlan))
+		wantOrdinary(t, wantHeld(t, r.run(next), "held_unexpected_plan/upgrade_incomplete"))
 		return r
 	}
 
@@ -501,7 +501,7 @@ func TestMajorCrash_AStage0AbortIsAHoldWhateverEvaluateWouldHaveSaid(t *testing.
 
 	t.Run("the box did not restart: the handler's process survived", func(t *testing.T) {
 		r := hopRig(t, stage0Aborts)
-		r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+		r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 		job := r.jobs[len(r.jobs)-1]
 		if v := evaluate(job, r.dev, "done"); v.Action != firmware.Fail {
 			t.Fatalf("Evaluate says %+v: the control of this test is that it would have failed the run", v)
@@ -525,7 +525,7 @@ func TestMajorCrash_AStage0AbortIsAHoldWhateverEvaluateWouldHaveSaid(t *testing.
 		if !done {
 			t.Fatal("not resolved")
 		}
-		wantHop(t, wantResult(t, out, OutcomeHeld, ReasonHeldUpgradeAborted), NoteBootEnvironmentMade)
+		wantHop(t, wantHeld(t, out, "held_upgrade_aborted/upgrade_aborted"), NoteBootEnvironmentMade)
 	})
 }
 
@@ -563,7 +563,7 @@ func TestMajorCrash_APanicAfterTheRequestAnswersNothingAndOneBeforeItStillHolds(
 		r := hopRig(t)
 		r.dev.onCall("disk-free", func(*simDevice) { panic("simulated bug") })
 		p := hopPayload(approveFinalHotfix)
-		wantOrdinary(t, wantResult(t, r.run(p), OutcomeHeld, ReasonHeldCheckFailed))
+		wantOrdinary(t, wantHeld(t, r.run(p), "held_check_failed/internal_error"))
 		if r.dev.posts() != 0 {
 			t.Error("the request was made")
 		}
@@ -644,7 +644,7 @@ func TestMajorCrash_AnEarlierUpdatesLogIsNotThisUpgradesRequest(t *testing.T) {
 		t.Fatal("not resolved")
 	}
 	r.checkOutcome(p, out)
-	wantHop(t, wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed), NoteBootEnvironmentMade)
+	wantHop(t, wantHeld(t, out, "held_check_failed/update_not_settled"), NoteBootEnvironmentMade)
 	if r.dev.count("clear-cache") != 0 {
 		t.Error("a request that never ran leaves nothing to clean")
 	}
@@ -662,7 +662,7 @@ func TestOfferIsReReadRightBeforeThePost_TheInstalledReleaseChanged(t *testing.T
 			d.pkgs["opnsense"] = "26.1.11_11"
 		}
 	})
-	res := wantResult(t, r.runUntil(hopPayload(approveFinalHotfix), time.Now().Add(MajorAdvanceTTL)), OutcomeHeld, ReasonHeldUnexpectedPlan)
+	res := wantHeld(t, r.runUntil(hopPayload(approveFinalHotfix), time.Now().Add(MajorAdvanceTTL)), "held_unexpected_plan/installed_release_changed")
 	wantHop(t, res, NoteBootEnvironmentMade)
 	if r.dev.posts() != 0 {
 		t.Error("the request was made for a release that was not the one checked")
@@ -716,12 +716,12 @@ func TestMajorCrash_ARowThatCannotBeConfirmedIsFailedOnlyPastItsDeadline(t *test
 func TestMajorCrash_ARetryAfterAnAbortReusesTheBootEnvironmentItMade(t *testing.T) {
 	r := hopRig(t)
 	r.dev.do(func(d *simDevice) { d.hop.stage0 = "abort" })
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if hb := r.state().HopBootEnvironment; hb == nil || hb.Name != "ndagent-pre-26.7" || hb.Series != "26.7" || hb.Box.ConfigSHA256 != "config-1" {
 		t.Fatalf("record %+v: the environment the agent made, and the box it was made over, are not recorded", hb)
 	}
 
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	r.dev.do(func(d *simDevice) {
 		if len(d.hop.bes) != 1 || d.hop.bes[0].Name != "ndagent-pre-26.7" {
 			t.Errorf("environments %+v: the retry should reuse the first one", d.hop.bes)
@@ -762,9 +762,9 @@ func TestMajorCrash_ARecordedBootEnvironmentThatNoLongerFitsIsNotReused(t *testi
 		t.Run(name, func(t *testing.T) {
 			r := hopRig(t)
 			r.dev.do(func(d *simDevice) { d.hop.stage0 = "abort" })
-			r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+			r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 			change(r)
-			r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+			r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 			if n := r.dev.count("be-create"); n < 2 {
 				t.Errorf("made %d environments, want a new one for the retry", n)
 			}

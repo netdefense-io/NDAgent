@@ -718,7 +718,7 @@ func TestAdvance_HoldsWhileAnEarlierUpdateIsUnsettled(t *testing.T) {
 	_, _ = r.store.Update(func(s *State) {
 		s.Pending = &Pending{Op: ActionAdvance, TaskID: "100", FromFlavour: prev, ToFlavour: next, Triggered: true, StartedAt: time.Now().Unix()}
 	})
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_firmware_busy/earlier_update_pending")
 	if r.dev.Flavour() != next || len(r.dev.writes()) != 0 {
 		t.Errorf("flavour %q writes %v", r.dev.Flavour(), r.dev.writes())
 	}

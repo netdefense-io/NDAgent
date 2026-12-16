@@ -109,7 +109,7 @@ func (e *Engine) unmarkTriggered(o *op, meta *firmware.Meta) {
 // move then stays recorded as pending and the periodic round puts the pin back
 // once the box is idle: until then it sits ahead of the installed release, never
 // below it.
-func (e *Engine) nothingStarted(ctx context.Context, o *op, meta *firmware.Meta, prev, next, reason string) *Outcome {
+func (e *Engine) nothingStarted(ctx context.Context, o *op, meta *firmware.Meta, prev, next string, h Hold) *Outcome {
 	e.unmarkTriggered(o, meta)
 	if next != prev && !e.firmwareIdle(detached(ctx)) {
 		e.log.Warnw("A firmware job is running; leaving the pin for the periodic round to put back",
@@ -120,7 +120,7 @@ func (e *Engine) nothingStarted(ctx context.Context, o *op, meta *firmware.Meta,
 	if ctx.Err() != nil {
 		return aborted()
 	}
-	return e.hold(o, reason)
+	return e.hold(o, h)
 }
 
 func (e *Engine) applyViaREST(ctx context.Context, o *op, meta *firmware.Meta, prev, next string) *Outcome {
@@ -139,8 +139,8 @@ type runSpec struct {
 	marked bool
 	// recheck, when set, is asked before every request after the first: the box may
 	// not be what the step was made for any more, because another firmware job held
-	// OPNsense's lock in between. It returns the reason to hold for, "" to go on.
-	recheck func(ctx context.Context) string
+	// OPNsense's lock in between. It returns the hold, the zero Hold to go on.
+	recheck func(ctx context.Context) Hold
 }
 
 // requestRun makes the request and watches the run to its end. The request is
@@ -159,17 +159,17 @@ func (e *Engine) requestRun(ctx context.Context, o *op, meta *firmware.Meta, pre
 			if ctx.Err() != nil {
 				return aborted()
 			}
-			return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldFirmwareBusy)
+			return e.nothingStarted(ctx, o, meta, prev, next, heldBackendBusy)
 		}
 		if attempt > 1 && !e.now().Before(limit) {
 			return e.noTimeToAskAgain(ctx, o, meta, prev, next)
 		}
 		if attempt > 1 && spec.recheck != nil {
-			if reason := spec.recheck(ctx); reason != "" {
+			if h := spec.recheck(ctx); h.Reason != "" {
 				if ctx.Err() != nil {
 					return aborted()
 				}
-				return e.nothingStarted(ctx, o, meta, prev, next, reason)
+				return e.nothingStarted(ctx, o, meta, prev, next, h)
 			}
 		}
 		var read bool
@@ -179,14 +179,14 @@ func (e *Engine) requestRun(ctx context.Context, o *op, meta *firmware.Meta, pre
 		}
 		if !read {
 			e.log.Warnw("Cannot read OPNsense's progress log; the update is not requested without it")
-			return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldCheckFailed)
+			return e.nothingStarted(ctx, o, meta, prev, next, heldProgressLogUnreadable)
 		}
 		if out := e.recheckRevision(ctx, o, meta, prev, next); out != nil {
 			return out
 		}
 		if attempt == 1 && !spec.marked {
 			if err := e.markTriggered(o, meta); err != nil {
-				return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldCheckFailed)
+				return e.nothingStarted(ctx, o, meta, prev, next, heldRecordWriteFailed)
 			}
 		}
 		// The request is made to the end whatever happens to the connection: it is a
@@ -203,14 +203,14 @@ func (e *Engine) requestRun(ctx context.Context, o *op, meta *firmware.Meta, pre
 				if ctx.Err() != nil {
 					return aborted()
 				}
-				return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldCheckFailed)
+				return e.nothingStarted(ctx, o, meta, prev, next, heldUpdateRequestError)
 			}
 			e.log.Warnw("OPNsense started the update although the request reported an error; watching it")
 			break
 		}
 		if answer != "ok" {
 			e.log.Warnw("OPNsense did not accept the firmware update request", "answer", answer)
-			return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldCheckFailed)
+			return e.nothingStarted(ctx, o, meta, prev, next, heldUpdateRequestRefused)
 		}
 		if start = e.runStarted(ctx, baseline, spec.marker); start != notStarted {
 			break
@@ -220,7 +220,7 @@ func (e *Engine) requestRun(ctx context.Context, o *op, meta *firmware.Meta, pre
 		}
 		if attempt == 2 {
 			e.log.Warnw("OPNsense accepted the update request but did not start it; another firmware job probably held its lock")
-			return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldFirmwareBusy)
+			return e.nothingStarted(ctx, o, meta, prev, next, heldRequestDropped)
 		}
 		e.log.Warnw("OPNsense accepted the update request but did not start it; asking once more")
 	}
@@ -245,7 +245,7 @@ func (e *Engine) requestRun(ctx context.Context, o *op, meta *firmware.Meta, pre
 func (e *Engine) noTimeToAskAgain(ctx context.Context, o *op, meta *firmware.Meta, prev, next string) *Outcome {
 	e.log.Warnw("OPNsense dropped the update request and the task has no time left to wait for the backend and ask again",
 		"task_id", o.in.TaskID, "expires", o.in.Expires.UTC())
-	return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldFirmwareBusy)
+	return e.nothingStarted(ctx, o, meta, prev, next, heldNoTimeToRetry)
 }
 
 // otherJobEnded settles a run that was believed to be the requested update and
@@ -270,7 +270,7 @@ func (e *Engine) otherJobEnded(ctx context.Context, o *op, meta *firmware.Meta, 
 		return err
 	}, nil)
 	if err == nil && installed == o.installed {
-		return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldFirmwareBusy)
+		return e.nothingStarted(ctx, o, meta, prev, next, heldRequestDropped)
 	}
 	return e.settle(ctx, o, meta, "")
 }
@@ -281,13 +281,13 @@ func (e *Engine) applyPackagesOnly(ctx context.Context, o *op, meta *firmware.Me
 		if ctx.Err() != nil {
 			return aborted()
 		}
-		return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldFirmwareBusy)
+		return e.nothingStarted(ctx, o, meta, prev, next, heldBackendBusy)
 	}
 	if out := e.recheckRevision(ctx, o, meta, prev, next); out != nil {
 		return out
 	}
 	if err := e.markTriggered(o, meta); err != nil {
-		return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldCheckFailed)
+		return e.nothingStarted(ctx, o, meta, prev, next, heldRecordWriteFailed)
 	}
 	res, err := e.dev.ApplyPackagesOnly(ctx)
 	if ctx.Err() != nil && (err != nil || res.ExitCode != 0) {
@@ -298,13 +298,13 @@ func (e *Engine) applyPackagesOnly(ctx context.Context, o *op, meta *firmware.Me
 	}
 	if err != nil {
 		e.log.Warnw("Cannot run opnsense-update", "error", describeErr(err))
-		return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldCheckFailed)
+		return e.nothingStarted(ctx, o, meta, prev, next, heldUpdateRequestError)
 	}
 	if res.ExitCode != 0 {
 		if e.turnedAway(ctx, o, res) {
 			e.log.Warnw("opnsense-update was turned away by another firmware job; nothing was installed",
 				"task_id", o.in.TaskID, "exit_code", res.ExitCode)
-			return e.nothingStarted(ctx, o, meta, prev, next, ReasonHeldFirmwareBusy)
+			return e.nothingStarted(ctx, o, meta, prev, next, heldRequestDropped)
 		}
 		return e.failApplied(ctx, o, fmt.Sprintf("opnsense-update exited with code %d: %s", res.ExitCode, firstLine(res.Tail)))
 	}

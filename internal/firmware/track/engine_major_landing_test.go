@@ -231,7 +231,7 @@ func TestLanding_ABoxWithNoPackagesMarkerHopsAndLands(t *testing.T) {
 func TestLanding_AStage0AbortOnABoxWithNoPackagesMarkerIsHeldAsAborted(t *testing.T) {
 	r := hopRig(t, stage0Aborts, func(d *simDevice) { d.hop.pkgsAbsent = true })
 	r.simulateTime()
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if r.streak() != 1 {
 		t.Errorf("streak %d", r.streak())
 	}
@@ -267,7 +267,7 @@ func TestLanding_AFailedStagePOnABoxWithNoPackagesMarkerIsFailedAndLeavesTheLand
 		t.Errorf("flavour %q, writes %v: a mixed system is not re-pinned", got, r.dev.writes())
 	}
 	next := advancePayload(TrackFast, true, map[string]string{"26.7": "26.7.1"})
-	wantOrdinary(t, wantResult(t, r.run(next), OutcomeHeld, ReasonHeldUnexpectedPlan))
+	wantOrdinary(t, wantHeld(t, r.run(next), "held_unexpected_plan/upgrade_incomplete"))
 }
 
 // The setting should hold, at the landing, the pin the task relied on (the dead pin of

@@ -28,7 +28,7 @@ func (e *Engine) advance(ctx context.Context, o *op) *Outcome {
 			return out
 		}
 		e.log.Warnw("Holding the advance: test mode (test_mode=true) refuses an update and a reboot", "task_id", o.in.TaskID)
-		return e.hold(o, ReasonHeldTestMode)
+		return e.hold(o, heldTestMode)
 	}
 	// A1: the signed expiry has to hold the step's work (8 minutes for a minor
 	// advance, majorWork for a step that carries `major`), or the answer is
@@ -40,7 +40,7 @@ func (e *Engine) advance(ctx context.Context, o *op) *Outcome {
 	if left := o.in.Expires.Sub(e.now()); left < o.work() {
 		e.log.Warnw("Holding the advance: the signed expiry is closer than the step needs",
 			"task_id", o.in.TaskID, "left", left.Round(time.Second).String(), "needs", o.work().String())
-		return e.hold(o, ReasonHeldLateDispatch)
+		return e.hold(o, heldDispatchedLate)
 	}
 	if out := e.preflight(ctx, o); out != nil {
 		return out
@@ -75,7 +75,7 @@ func (e *Engine) advance(ctx context.Context, o *op) *Outcome {
 		// The reconcile removed the record: an unenroll that was left half done was
 		// finished, and there is no pin to advance from. Asked again at the next window.
 		e.log.Warnw("The firmware track record is gone after the reconcile; holding the advance")
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRecordMissing)
 	}
 	if _, err := e.store.Update(func(s *State) { s.Track = o.in.Payload.Track }); err != nil {
 		e.log.Warnw("Cannot save the track", "error", err)
@@ -88,7 +88,7 @@ func (e *Engine) advance(ctx context.Context, o *op) *Outcome {
 	_, pinDir, _ := ParseFlavour(st.PinnedFlavour)
 	if pinDir == "" {
 		// The record holds no pin the agent can read: nothing is probed on a guess.
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRecordMissing)
 	}
 
 	m, err := e.dev.RepoBase(ctx)
@@ -97,10 +97,10 @@ func (e *Engine) advance(ctx context.Context, o *op) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot tell which mirror the device uses", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRepositoryUnreadable)
 	}
 	if m.Series != series {
-		return e.hold(o, ReasonHeldUnexpectedPlan)
+		return e.hold(o, heldMirrorSeriesMismatch)
 	}
 
 	// The pinned folder is looked at before every advance: a mirror can drop it
@@ -120,7 +120,7 @@ func (e *Engine) advance(ctx context.Context, o *op) *Outcome {
 			if ctx.Err() != nil {
 				return aborted()
 			}
-			return e.hold(o, ReasonHeldCheckFailed)
+			return e.hold(o, heldMirrorUnreachable)
 		}
 	}
 
@@ -144,7 +144,7 @@ func (e *Engine) advance(ctx context.Context, o *op) *Outcome {
 			if ctx.Err() != nil {
 				return aborted()
 			}
-			return e.hold(o, ReasonHeldCheckFailed)
+			return e.hold(o, heldMirrorUnreachable)
 		}
 	}
 	return e.moveAndApply(ctx, o, series, needsUpdate)
@@ -174,13 +174,13 @@ func (e *Engine) moveAndApply(ctx context.Context, o *op, series string, needsUp
 		if ctx.Err() != nil {
 			return aborted()
 		}
-		return e.hold(o, ReasonHeldFirmwareBusy)
+		return e.hold(o, heldBackendBusy)
 	}
 	if _, err := e.store.Update(func(s *State) {
 		s.Pending = &Pending{Op: ActionAdvance, TaskID: o.in.TaskID, FromFlavour: prev, ToFlavour: next, StartedAt: e.now().Unix()}
 	}); err != nil {
 		e.log.Errorw("Cannot save the firmware track record; not moving the pin", "error", err)
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRecordWriteFailed)
 	}
 	o.job.Phase, o.job.PrevFlavour, o.job.NewFlavour = PhaseMoved, prev, next
 	o.saveJob()
@@ -195,28 +195,28 @@ func (e *Engine) moveAndApply(ctx context.Context, o *op, series string, needsUp
 		}
 		return out()
 	}
-	holdBack := func(reason string) *Outcome { return back(func() *Outcome { return e.hold(o, reason) }) }
+	holdBack := func(h Hold) *Outcome { return back(func() *Outcome { return e.hold(o, h) }) }
 
 	if next != prev {
 		if err := e.writeFlavour(ctx, next, "advance to "+o.target); err != nil {
 			e.log.Warnw("Cannot write the firmware flavour", "error", describeErr(err))
-			return holdBack(ReasonHeldCheckFailed)
+			return holdBack(heldFlavourWriteFailed)
 		}
 	}
 	status, err := e.forcedCheck(ctx)
 	if err != nil {
 		e.log.Warnw("The firmware check at the target failed", "error", describeErr(err))
 		if errors.Is(err, errBackendBusy) {
-			return holdBack(ReasonHeldFirmwareBusy)
+			return holdBack(heldBackendBusy)
 		}
-		return holdBack(ReasonHeldCheckFailed)
+		return holdBack(heldFirmwareCheckFailed)
 	}
 	if err := usable(status); err != nil {
 		e.log.Warnw("The firmware check at the target is unusable", "error", describeErr(err))
-		return holdBack(ReasonHeldCheckFailed)
+		return holdBack(heldFirmwareCheckUnusable)
 	}
-	if reason := e.verifyRevision(ctx, o, status); reason != "" {
-		return holdBack(reason)
+	if h := e.verifyRevision(ctx, o, status); h.Reason != "" {
+		return holdBack(h)
 	}
 	plan := NewPlan(status)
 	o.reinstalls = plan.ReinstallEntries()
@@ -225,7 +225,7 @@ func (e *Engine) moveAndApply(ctx context.Context, o *op, series string, needsUp
 	switch kind {
 	case planHeld:
 		e.log.Infow("Holding the advance: "+h.Why, "reason", h.Reason)
-		return holdBack(h.Reason)
+		return holdBack(h.Hold)
 	case planBehindTarget:
 		e.log.Infow("The mirror offers a release below the target", "target", o.target)
 		return back(func() *Outcome { return e.result(o, OutcomeNoop, ReasonTargetNotYetOffered) })

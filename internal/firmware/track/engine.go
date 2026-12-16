@@ -477,10 +477,16 @@ func (o *op) progress(message string) {
 
 // result builds the COMPLETED outcome with the versions the task has so far.
 func (e *Engine) result(o *op, outcome, reason string) *Outcome {
+	return e.resultWith(o, outcome, reason, "")
+}
+
+// resultWith is result with the label of the check that led to a hold ("" for
+// none).
+func (e *Engine) resultWith(o *op, outcome, reason, check string) *Outcome {
 	r := Result{
-		Action: o.in.Payload.Action, Track: o.in.Payload.Track, Outcome: outcome, Reason: reason,
+		Action: o.in.Payload.Action, Track: o.in.Payload.Track, Outcome: outcome, Reason: reason, Check: check,
 		Drift: o.drift, ReinstallEntries: o.reinstalls,
-		FromVersion: o.from, ToVersion: o.to, TargetVersion: o.target, PinnedVersion: o.pinned,
+		FromVersion: o.from, ToVersion: o.to, TargetVersion: o.target, PinnedVersion: pinName(o.pinned),
 		Kind: o.kind, Notes: append([]string(nil), o.notes...),
 	}
 	if o.noPin {
@@ -490,6 +496,16 @@ func (e *Engine) result(o *op, outcome, reason string) *Outcome {
 		r.Revision = o.revision
 	}
 	message, err := r.MessageFor(o.in.Payload)
+	if err != nil && r.Check != "" {
+		// The label is information only: a pairing the contract refuses is a bug
+		// here, and the answer goes out without it rather than not at all. The
+		// label is named as the cause only when the answer passes without it.
+		refused := err
+		r.Check = ""
+		if message, err = r.MessageFor(o.in.Payload); err == nil {
+			e.log.Errorw("Built a check label the contract refuses; answering without it", "error", refused, "reason", reason, "check", check)
+		}
+	}
 	if err != nil {
 		// A result the contract refuses is a bug here, and the one thing worse
 		// than a failed task is a malformed answer.
@@ -497,7 +513,7 @@ func (e *Engine) result(o *op, outcome, reason string) *Outcome {
 		return &Outcome{Failure: "internal error: the agent built a firmware track result the contract refuses (" + err.Error() + ")"}
 	}
 	e.log.Infow("Firmware track task ended",
-		"task_id", o.in.TaskID, "action", r.Action, "track", r.Track, "outcome", outcome, "reason", reason,
+		"task_id", o.in.TaskID, "action", r.Action, "track", r.Track, "outcome", outcome, "reason", reason, "check", r.Check,
 		"kind", o.kind, "notes", o.notes,
 		"from", o.from, "to", o.to, "target", o.target, "pinned", o.pinned, "drift", o.drift)
 	return &Outcome{Result: &r, Message: message}
@@ -507,8 +523,8 @@ func (e *Engine) result(o *op, outcome, reason string) *Outcome {
 // changed, because a precondition was not met. A hold costs one window; a FAILED
 // stops a release for the whole organization, so an agent that can name the
 // precondition holds.
-func (e *Engine) hold(o *op, reason string) *Outcome {
-	return e.result(o, OutcomeHeld, reason)
+func (e *Engine) hold(o *op, h Hold) *Outcome {
+	return e.resultWith(o, OutcomeHeld, h.Reason, h.Check)
 }
 
 // fail is a FAILED task: an operation that started and did not finish, or whose
@@ -517,7 +533,7 @@ func (e *Engine) hold(o *op, reason string) *Outcome {
 func (e *Engine) fail(o *op, format string, args ...interface{}) *Outcome {
 	text := fmt.Sprintf(format, args...)
 	e.log.Warnw("Firmware track task failed", "task_id", o.in.TaskID, "action", o.in.Payload.Action, "error", text)
-	detail := FailureDetail{PinnedVersion: o.pinned}
+	detail := FailureDetail{PinnedVersion: pinName(o.pinned)}
 	if o.in.Payload.Action == ActionAdvance {
 		detail.Target = o.target
 		if o.kind == KindMajor {
@@ -585,15 +601,21 @@ func (e *Engine) panicked(o *op, p Payload, recovered interface{}) *Outcome {
 	if o != nil && o.job.Phase == PhaseTriggered {
 		return aborted()
 	}
-	return Held(p, ReasonHeldCheckFailed)
+	return Held(p, heldInternalError)
 }
 
 // Held is the outcome of a task that declined before it touched the device, for
 // the callers that never reach the engine: there is no engine to ask (the device
 // has no API credentials), or the task's time ran out waiting for its turn.
-func Held(p Payload, reason string) *Outcome {
-	r := Result{Action: p.Action, Track: p.Track, Outcome: OutcomeHeld, Reason: reason}
+func Held(p Payload, h Hold) *Outcome {
+	r := Result{Action: p.Action, Track: p.Track, Outcome: OutcomeHeld, Reason: h.Reason, Check: h.Check}
 	message, err := r.MessageFor(p)
+	if err != nil && r.Check != "" {
+		// As in resultWith; there is no logger here, and its callers pass holds
+		// check_test.go pins.
+		r.Check = ""
+		message, err = r.MessageFor(p)
+	}
 	if err != nil {
 		return &Outcome{Failure: "internal error: " + err.Error()}
 	}

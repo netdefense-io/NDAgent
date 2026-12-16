@@ -113,11 +113,11 @@ func (e *Engine) atTarget(ctx context.Context, o *op) *Outcome {
 	}
 	if _, ok := HopBetween(series, major); !ok {
 		e.log.Warnw("The step asks for a series upgrade the hop table has no row for", "from", series, "major", major)
-		return e.hold(o, ReasonHeldUnexpectedPlan)
+		return e.hold(o, heldNoHop)
 	}
 	if !o.in.Payload.Reboot {
 		e.log.Warnw("A series upgrade needs the reboot; the payload says no", "major", major)
-		return e.hold(o, ReasonHeldUnexpectedPlan)
+		return e.hold(o, heldRebootNotAllowed)
 	}
 	o.asHop(major)
 	return e.majorStep(ctx, o)
@@ -130,7 +130,7 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 	series, _ := SeriesOf(o.installed)
 	hop, _ := HopBetween(series, major)
 	if o.st == nil || !o.st.Pinned {
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRecordMissing)
 	}
 	pin := o.st.PinnedFlavour
 	o.progress(fmt.Sprintf("Considering the upgrade from %s to %s...", series, major))
@@ -140,7 +140,7 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 		e.log.Warnw("Holding the series upgrade: two attempts in a row aborted and the last one is recent",
 			"task_id", o.in.TaskID, "major", major, "streak", o.st.HopAborts.Streak,
 			"last", time.Unix(o.st.HopAborts.At, 0).UTC())
-		return e.hold(o, ReasonHeldUpgradeAborted)
+		return e.hold(o, heldBackedOff)
 	}
 
 	// A4.1 the target tree.
@@ -153,10 +153,10 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot tell whether the device is a member of an HA pair", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldHAStateUnreadable)
 	} else if ha {
 		e.log.Infow("Holding the series upgrade: the device is a member of an HA pair")
-		return e.hold(o, ReasonHeldHAMember)
+		return e.hold(o, heldHAMember)
 	}
 	// A4.3 the audit: a warning, never a hold.
 	e.auditThirdParty(ctx, o)
@@ -172,7 +172,7 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 		if ctx.Err() != nil {
 			return aborted()
 		}
-		return e.hold(o, ReasonHeldFirmwareBusy)
+		return e.hold(o, heldBackendBusy)
 	}
 	stage, err := e.dev.StageState(ctx)
 	if err != nil {
@@ -180,14 +180,14 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot read the state of a previous upgrade", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldUpgradeStateUnreadable)
 	}
 	if stage.Markers.Any() {
 		// Any reboot, the agent's or the operator's, would resume that upgrade by
 		// itself: the kernel at the first boot, the base at the second, the packages
 		// at the third.
 		e.log.Warnw("Holding the series upgrade: an upgrade marker is left in the cache", "markers", fmt.Sprintf("%+v", stage.Markers))
-		return e.hold(o, ReasonHeldRebootPending)
+		return e.hold(o, heldUpgradeMarker)
 	}
 
 	// A4.6 a forced check at the current pin. Nothing is written.
@@ -199,13 +199,13 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 		}
 		e.log.Warnw("The firmware check for the series upgrade failed", "error", describeErr(err))
 		if errors.Is(err, errBackendBusy) {
-			return e.hold(o, ReasonHeldFirmwareBusy)
+			return e.hold(o, heldBackendBusy)
 		}
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldFirmwareCheckFailed)
 	}
 	if err := usable(status); err != nil {
 		e.log.Warnw("The firmware check for the series upgrade is unusable", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldFirmwareCheckUnusable)
 	}
 
 	// A4.7 the offer, from upgrade_major_version and upgrade_sets, never the status.
@@ -223,7 +223,7 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 	// A4.9 time again: the waits above can have used it.
 	if e.timeLeft(o) < majorWork {
 		e.log.Warnw("Holding the series upgrade: too little time is left", "left", e.timeLeft(o).Round(time.Second).String())
-		return e.hold(o, ReasonHeldLateDispatch)
+		return e.hold(o, heldTimeUsedUp)
 	}
 	// A4.10 the boot environment, when A4.8 decided for it.
 	if makeBE {
@@ -242,7 +242,7 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 	// A4.12 and A4.13: the request, the watch.
 	return e.requestRun(ctx, o, meta, pin, pin, runSpec{
 		marker: upgradeRequestMarker, trigger: e.dev.TriggerUpgrade, marked: true,
-		recheck: func(ctx context.Context) string { return e.hopStillStands(ctx, o) },
+		recheck: func(ctx context.Context) Hold { return e.hopStillStands(ctx, o) },
 	})
 }
 
@@ -251,25 +251,25 @@ func (e *Engine) majorStep(ctx context.Context, o *op) *Outcome {
 // lock, and whatever that job was (an update from the GUI, an upgrade started from a
 // shell) may have changed the box since the step looked at it: the installed release
 // has to be the one the step was made for, and no stage may be waiting for a reboot.
-// It returns the reason to hold for, "" when the box is as it was.
-func (e *Engine) hopStillStands(ctx context.Context, o *op) string {
+// It returns the hold, the zero Hold when the box is as it was.
+func (e *Engine) hopStillStands(ctx context.Context, o *op) Hold {
 	stage, err := e.dev.StageState(ctx)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
 			e.log.Warnw("Cannot read the state of the box before asking for the series upgrade again", "error", describeErr(err))
 		}
-		return ReasonHeldCheckFailed
+		return heldUpgradeStateUnreadable
 	case stage.Markers.Any():
 		e.log.Warnw("Another firmware job left an upgrade marker while the request was dropped; not asking again",
 			"markers", fmt.Sprintf("%+v", stage.Markers))
-		return ReasonHeldRebootPending
+		return heldUpgradeMarker
 	case stage.Core != o.installed:
 		e.log.Warnw("The installed release changed while the request was dropped; not asking again",
 			"read_at_the_start", o.installed, "now", stage.Core)
-		return ReasonHeldUnexpectedPlan
+		return heldInstalledReleaseChanged
 	}
-	return ""
+	return Hold{}
 }
 
 // timeLeft is what is left of the task's signed expiry.
@@ -295,11 +295,11 @@ func (e *Engine) majorTargetTree(ctx context.Context, o *op, hop Hop) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot tell which mirror the device uses", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRepositoryUnreadable)
 	}
 	if m.ABI != hop.SourceABI {
 		e.log.Warnw("The device is not where the series hop starts", "abi", m.ABI, "hop_starts_at", hop.SourceABI)
-		return e.hold(o, ReasonHeldUnexpectedPlan)
+		return e.hold(o, heldNotAtHopStart)
 	}
 	url := m.Base + "/" + hop.TargetABI + "/" + hop.Target + "/latest/meta.conf"
 	switch r := e.probe(ctx, url); r {
@@ -313,7 +313,7 @@ func (e *Engine) majorTargetTree(ctx context.Context, o *op, hop Hop) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("The mirror could not be asked for the target series", "major", hop.Target)
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldMirrorUnreachable)
 	}
 }
 
@@ -369,12 +369,12 @@ func (e *Engine) majorAgentRepo(ctx context.Context, o *op, hop Hop) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot probe the NetDefense repository", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldAgentRepositoryUnreadable)
 	}
 	if !repo.Nested || !repo.Tree {
 		e.log.Warnw("Holding the series upgrade: the NetDefense repository would break the device's updates on the new ABI",
 			"why", repo.Why, "abi", hop.TargetABI)
-		return e.hold(o, ReasonHeldAgentABIUnavailable)
+		return e.hold(o, heldAgentABIUnavailable)
 	}
 	return nil
 }
@@ -391,7 +391,7 @@ func (e *Engine) judgeOffer(o *op, plan Plan) *Outcome {
 		return e.result(o, OutcomeNoop, ReasonTargetNotYetOffered)
 	case majorHeld:
 		e.log.Infow("Holding the series upgrade: "+h.Why, "reason", h.Reason)
-		return e.hold(o, h.Reason)
+		return e.hold(o, h.Hold)
 	}
 	return nil
 }
@@ -422,18 +422,18 @@ func (e *Engine) majorSpace(ctx context.Context, o *op, plan Plan) (makeBE bool,
 			return false, aborted()
 		}
 		e.log.Warnw("Cannot read the free space", "error", describeErr(err))
-		return false, e.hold(o, ReasonHeldCheckFailed)
+		return false, e.hold(o, heldDiskSpaceUnreadable)
 	}
 	need := needBytes(plan.MajorSets)
 	if disk.CacheFree < need {
 		e.log.Warnw("Holding the series upgrade: not enough free space on the filesystem of the cache",
 			"free", disk.CacheFree, "need", need)
-		return false, e.hold(o, ReasonHeldInsufficientSpace)
+		return false, e.hold(o, heldCacheSpace)
 	}
 	if disk.SplitRoot && disk.RootFree < rootNeed {
 		e.log.Warnw("Holding the series upgrade: not enough free space on /",
 			"free", disk.RootFree, "need", rootNeed)
-		return false, e.hold(o, ReasonHeldInsufficientSpace)
+		return false, e.hold(o, heldRootSpace)
 	}
 
 	switch {
@@ -577,12 +577,12 @@ func (e *Engine) recordHop(ctx context.Context, o *op, status *opnapi.FirmwareUp
 			return nil, aborted()
 		}
 		e.log.Warnw("Cannot read the firmware status again before the request", "error", describeErr(err))
-		return nil, e.hold(o, ReasonHeldCheckFailed)
+		return nil, e.hold(o, heldFirmwareCheckFailed)
 	}
 	if usable(again) != nil || again.LastCheck != status.LastCheck {
 		e.log.Warnw("The firmware status changed between the check and the request; not requesting",
 			"check", status.LastCheck, "now", again.LastCheck)
-		return nil, e.hold(o, ReasonHeldCheckFailed)
+		return nil, e.hold(o, heldFirmwareCheckUnusable)
 	}
 	plan := NewPlan(again)
 	if out := e.judgeOffer(o, plan); out != nil {
@@ -595,15 +595,15 @@ func (e *Engine) recordHop(ctx context.Context, o *op, status *opnapi.FirmwareUp
 			return nil, aborted()
 		}
 		e.log.Warnw("Cannot read the state of the box before the request", "error", describeErr(err))
-		return nil, e.hold(o, ReasonHeldCheckFailed)
+		return nil, e.hold(o, heldUpgradeStateUnreadable)
 	}
 	if stage.Markers.Any() {
-		return nil, e.hold(o, ReasonHeldRebootPending)
+		return nil, e.hold(o, heldUpgradeMarker)
 	}
 	if stage.Core != o.installed {
 		e.log.Warnw("The installed release changed while the step waited; not requesting the series upgrade",
 			"read_at_the_start", o.installed, "now", stage.Core)
-		return nil, e.hold(o, ReasonHeldUnexpectedPlan)
+		return nil, e.hold(o, heldInstalledReleaseChanged)
 	}
 	bootTime, berr := e.bootTime()
 	if berr != nil {
@@ -620,7 +620,7 @@ func (e *Engine) recordHop(ctx context.Context, o *op, status *opnapi.FirmwareUp
 	if err := o.persistJob(); err != nil {
 		e.log.Errorw("Cannot record the series upgrade before requesting it; not requesting it", "error", err)
 		o.job.Phase, o.job.Upgrade = PhaseStarted, nil
-		return nil, e.hold(o, ReasonHeldCheckFailed)
+		return nil, e.hold(o, heldRecordWriteFailed)
 	}
 	if _, err := e.store.Update(func(s *State) {
 		s.Pending = &Pending{
@@ -631,7 +631,7 @@ func (e *Engine) recordHop(ctx context.Context, o *op, status *opnapi.FirmwareUp
 		e.log.Errorw("Cannot save the firmware track record before requesting the series upgrade; not requesting it", "error", err)
 		o.job.Phase, o.job.Upgrade = PhaseStarted, nil
 		o.saveJob()
-		return nil, e.hold(o, ReasonHeldCheckFailed)
+		return nil, e.hold(o, heldRecordWriteFailed)
 	}
 	firmware.NoteTriggered()
 	return &meta, nil
@@ -713,8 +713,8 @@ const (
 // hopVerdict is the classification of a series upgrade that has been requested.
 type hopVerdict struct {
 	action hopAction
-	// reason is the hold's reason; why is the text of a wait, a failure or the log.
-	reason string
+	// reason is the hold; why is the text of a wait, a failure or the log.
+	reason Hold
 	why    string
 	// abort says the hold counts in the back-off streak (held_upgrade_aborted);
 	// clean says the cache is emptied once every log has been read; mixed says the
@@ -791,7 +791,7 @@ func classifyHop(ev hopEvidence) hopVerdict {
 	if st.Markers.Any() {
 		if ev.BootKnown && !ev.BootMoved {
 			return hopVerdict{
-				action: hopHold, reason: ReasonHeldRebootPending,
+				action: hopHold, reason: heldUpgradeStaged,
 				why: "the upgrade is staged and waits for a reboot, which will resume it",
 			}
 		}
@@ -806,12 +806,12 @@ func classifyHop(ev hopEvidence) hopVerdict {
 	}
 	if diskFullIn(text) {
 		return hopVerdict{
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true,
+			action: hopHold, reason: heldRanOutOfSpace, clean: true,
 			why: "the first stage of the upgrade ran out of disk",
 		}
 	}
 	return hopVerdict{
-		action: hopHold, reason: ReasonHeldUpgradeAborted, abort: true, clean: true,
+		action: hopHold, reason: heldUpgradeAborted, abort: true, clean: true,
 		why: "the first stage of the upgrade aborted or the box restarted before it completed; nothing changed",
 	}
 }

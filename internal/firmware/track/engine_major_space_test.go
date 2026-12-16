@@ -3,6 +3,7 @@ package track
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/netdefense-io/ndagent/internal/opnapi"
@@ -56,47 +57,47 @@ func TestMajorSpace_TheSpaceAndTheBootEnvironmentDecision(t *testing.T) {
 		noRecord bool // the step ends before the request
 	}
 	cases := []tc{
-		{name: "the cache's filesystem has less than the upgrade needs", reason: ReasonHeldInsufficientSpace,
+		{name: "the cache's filesystem has less than the upgrade needs", reason: "held_insufficient_space/cache_space",
 			tweak: func(d *simDevice) { d.hop.disk.CacheFree = need - 1 }},
-		{name: "the root has less than 1 GiB on a split layout", reason: ReasonHeldInsufficientSpace,
+		{name: "the root has less than 1 GiB on a split layout", reason: "held_insufficient_space/root_space",
 			tweak: func(d *simDevice) { d.hop.disk.SplitRoot, d.hop.disk.RootFree = true, 1<<30-1 }},
-		{name: "the root is another filesystem with room", reason: ReasonHeldUpgradeAborted,
+		{name: "the root is another filesystem with room", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.SplitRoot, d.hop.disk.RootFree = true, 1<<30 },
 			notes: []string{NoteBootEnvironmentMade}, made: true, asksAPI: true},
-		{name: "the root is short but is the cache's own filesystem", reason: ReasonHeldUpgradeAborted,
+		{name: "the root is short but is the cache's own filesystem", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.SplitRoot, d.hop.disk.RootFree = false, 1 },
 			notes: []string{NoteBootEnvironmentMade}, made: true, asksAPI: true},
-		{name: "exactly the space the upgrade needs, in a pool with room for the environment", reason: ReasonHeldUpgradeAborted,
+		{name: "exactly the space the upgrade needs, in a pool with room for the environment", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.CacheFree = need },
 			notes: []string{NoteBootEnvironmentMade}, made: true, asksAPI: true},
-		{name: "a pool at exactly the upgrade plus the environment", reason: ReasonHeldUpgradeAborted,
+		{name: "a pool at exactly the upgrade plus the environment", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.PoolFree = need + beCost },
 			notes: []string{NoteBootEnvironmentMade}, made: true, asksAPI: true},
-		{name: "a pool one byte short of the upgrade plus the environment", reason: ReasonHeldUpgradeAborted,
+		{name: "a pool one byte short of the upgrade plus the environment", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.PoolFree = need + beCost - 1 },
 			notes: []string{NoteBootEnvironmentSkippedNoRoom}, asksAPI: true},
-		{name: "a pool with room for the upgrade and none for the environment", reason: ReasonHeldUpgradeAborted,
+		{name: "a pool with room for the upgrade and none for the environment", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.PoolFree = need },
 			notes: []string{NoteBootEnvironmentSkippedNoRoom}, asksAPI: true},
-		{name: "the device's setting is off", reason: ReasonHeldUpgradeAborted,
+		{name: "the device's setting is off", reason: "held_upgrade_aborted/upgrade_aborted",
 			payload: func(p *Payload) { p.BootEnvironmentOff = true },
 			notes:   []string{NoteBootEnvironmentOff}},
-		{name: "a box without ZFS", reason: ReasonHeldUpgradeAborted,
+		{name: "a box without ZFS", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.ZFS = false },
 			notes: []string{NoteBootEnvironmentUnavailable}},
-		{name: "a ZFS box whose boot dataset is unknown", reason: ReasonHeldUpgradeAborted,
+		{name: "a ZFS box whose boot dataset is unknown", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.disk.BootDataset = "" },
 			notes: []string{NoteBootEnvironmentUnavailable}},
-		{name: "the snapshots API says no", reason: ReasonHeldUpgradeAborted,
+		{name: "the snapshots API says no", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.snapshots = false },
 			notes: []string{NoteBootEnvironmentUnavailable}, asksAPI: true},
-		{name: "the snapshots API cannot be asked", reason: ReasonHeldUpgradeAborted,
+		{name: "the snapshots API cannot be asked", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.snapshotsErr = errSim },
 			notes: []string{NoteBootEnvironmentUnavailable}, asksAPI: true},
-		{name: "the add is refused", reason: ReasonHeldUpgradeAborted,
+		{name: "the add is refused", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.beAddErr = errSim },
 			notes: []string{NoteBootEnvironmentUnavailable}, asksAPI: true},
-		{name: "the add worked and the listing cannot be read", reason: ReasonHeldUpgradeAborted,
+		{name: "the add worked and the listing cannot be read", reason: "held_upgrade_aborted/upgrade_aborted",
 			tweak: func(d *simDevice) { d.hop.beFindErr = errSim },
 			notes: []string{NoteBootEnvironmentMade}, made: true, asksAPI: true},
 	}
@@ -111,7 +112,7 @@ func TestMajorSpace_TheSpaceAndTheBootEnvironmentDecision(t *testing.T) {
 				c.payload(&p)
 			}
 			out := r.run(p)
-			res := wantResult(t, out, OutcomeHeld, c.reason)
+			res := wantHeld(t, out, c.reason)
 			wantHop(t, res, c.notes...)
 
 			if asked := r.dev.count("snapshot-supported") > 0; asked != c.asksAPI {
@@ -131,7 +132,7 @@ func TestMajorSpace_TheSpaceAndTheBootEnvironmentDecision(t *testing.T) {
 					t.Errorf("the job does not name the environment it made: %+v", job.BootEnvironment)
 				}
 			}
-			if c.reason == ReasonHeldInsufficientSpace && r.dev.posts() != 0 {
+			if strings.HasPrefix(c.reason, ReasonHeldInsufficientSpace+"/") && r.dev.posts() != 0 {
 				t.Error("the upgrade was requested without the space for it")
 			}
 		})
@@ -145,7 +146,7 @@ func TestMajorSpace_TheBootEnvironmentTakesTheNextFreeName(t *testing.T) {
 		r := hopRig(t, stage0Aborts, func(d *simDevice) {
 			d.hop.bes = []BootEnvironment{{Name: "ndagent-pre-26.7", UUID: "a"}, {Name: "ndagent-pre-26.7-2", UUID: "b"}}
 		})
-		wantHop(t, wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldUpgradeAborted), NoteBootEnvironmentMade)
+		wantHop(t, wantHeld(t, r.run(hopPayload(approveFinalHotfix)), "held_upgrade_aborted/upgrade_aborted"), NoteBootEnvironmentMade)
 		job := r.jobs[len(r.jobs)-1]
 		if job.BootEnvironment == nil || job.BootEnvironment.Name != "ndagent-pre-26.7-3" || job.BootEnvironment.UUID != "uuid-ndagent-pre-26.7-3" {
 			t.Errorf("the environment the job names: %+v", job.BootEnvironment)
@@ -163,7 +164,7 @@ func TestMajorSpace_TheBootEnvironmentTakesTheNextFreeName(t *testing.T) {
 				d.hop.bes = append(d.hop.bes, BootEnvironment{Name: fmt.Sprintf("ndagent-pre-26.7-%d", n), UUID: "x"})
 			}
 		})
-		wantHop(t, wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldUpgradeAborted), NoteBootEnvironmentUnavailable)
+		wantHop(t, wantHeld(t, r.run(hopPayload(approveFinalHotfix)), "held_upgrade_aborted/upgrade_aborted"), NoteBootEnvironmentUnavailable)
 	})
 }
 
@@ -199,7 +200,7 @@ func TestMajorSpace_AStaleWorkDirectoryIsClearedOnlyWhenNothingRunsAndNothingIsP
 
 	t.Run("the leftover is cleared first and the space is measured after it", func(t *testing.T) {
 		r := hopRig(t, stage0Aborts, stale)
-		wantHop(t, wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldUpgradeAborted), NoteBootEnvironmentMade)
+		wantHop(t, wantHeld(t, r.run(hopPayload(approveFinalHotfix)), "held_upgrade_aborted/upgrade_aborted"), NoteBootEnvironmentMade)
 		calls := r.dev.Calls()
 		clean, measure := orderOf(calls, "clear-stale", 0), orderOf(calls, "disk-free", 0)
 		if clean < 0 || measure < 0 || clean > measure {
@@ -210,7 +211,7 @@ func TestMajorSpace_AStaleWorkDirectoryIsClearedOnlyWhenNothingRunsAndNothingIsP
 	t.Run("the leftover, left in place, is a short disk", func(t *testing.T) {
 		r := hopRig(t, stale)
 		r.dev.do(func(d *simDevice) { d.hop.clearStaleErr = errSim })
-		wantHop(t, wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldInsufficientSpace))
+		wantHop(t, wantHeld(t, r.run(hopPayload(approveFinalHotfix)), "held_insufficient_space/cache_space"))
 	})
 
 	t.Run("the agent is stopped while it clears the leftover", func(t *testing.T) {
@@ -224,7 +225,7 @@ func TestMajorSpace_AStaleWorkDirectoryIsClearedOnlyWhenNothingRunsAndNothingIsP
 
 	t.Run("a marker is left: the step holds before anything is cleared", func(t *testing.T) {
 		r := hopRig(t, stale, func(d *simDevice) { d.hop.markers = Markers{Pkgs: true} })
-		wantHop(t, wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldRebootPending))
+		wantHop(t, wantHeld(t, r.run(hopPayload(approveFinalHotfix)), "held_reboot_pending/upgrade_marker"))
 		if r.dev.count("clear-stale") != 0 || r.dev.count("clear-cache") != 0 {
 			t.Errorf("calls %v: a marker is what a reboot would resume, and the cleanup removes it", r.dev.Calls())
 		}

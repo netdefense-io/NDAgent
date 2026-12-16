@@ -114,19 +114,27 @@ func ValidReason(s string) bool { return contains(reasons, s) }
 // Release names on the OPNsense mirror. `26.7` is a series and also the GA
 // release's own directory, `26.7.3` a release, `24.7.12_2` a hotfix directory.
 // Only the mirror's own spelling is valid: no number has a leading zero and none
-// of minor, patch or hotfix is 0, so a second spelling of a name cannot order like
-// the first yet compare unequal as text. The patterns carry no anchor; the full
-// match is the wrapper below. Digits are [0-9], never \d.
+// of minor, patch, patch release or hotfix is 0, so a second spelling of a name
+// cannot order like the first yet compare unequal as text. The patterns carry no
+// anchor; the full match is the wrapper below. Digits are [0-9], never \d.
+//
+// An installed release may also be a patch release, `26.7.11p1` or
+// `26.7.11p1_3`: OPNsense installs it in place from its release's directory
+// (`26.7.11`), so it names no directory of its own. VersionPattern is a
+// directory name (a pin, a target, the approved map); InstalledVersionPattern
+// is the name a device reports, a superset of it.
 const (
-	SeriesPattern  = `[0-9]{2}\.[1-9][0-9]?`
-	VersionPattern = `[0-9]{2}\.[1-9][0-9]?(?:\.[1-9][0-9]?)?(?:_[1-9][0-9]{0,2})?`
+	SeriesPattern           = `[0-9]{2}\.[1-9][0-9]?`
+	VersionPattern          = `[0-9]{2}\.[1-9][0-9]?(?:\.[1-9][0-9]?)?(?:_[1-9][0-9]{0,2})?`
+	InstalledVersionPattern = `[0-9]{2}\.[1-9][0-9]?(?:\.[1-9][0-9]?)?(?:p[1-9][0-9]?)?(?:_[1-9][0-9]{0,2})?`
 )
 
 var (
-	seriesRE   = regexp.MustCompile(`\A(?:` + SeriesPattern + `)\z`)
-	versionRE  = regexp.MustCompile(`\A(?:` + VersionPattern + `)\z`)
-	partsRE    = regexp.MustCompile(`\A([0-9]{2})\.([1-9][0-9]?)(?:\.([1-9][0-9]?))?(?:_([1-9][0-9]{0,2}))?\z`)
-	seriesOfRE = regexp.MustCompile(`\A` + SeriesPattern)
+	seriesRE    = regexp.MustCompile(`\A(?:` + SeriesPattern + `)\z`)
+	versionRE   = regexp.MustCompile(`\A(?:` + VersionPattern + `)\z`)
+	installedRE = regexp.MustCompile(`\A(?:` + InstalledVersionPattern + `)\z`)
+	partsRE     = regexp.MustCompile(`\A([0-9]{2})\.([1-9][0-9]?)(?:\.([1-9][0-9]?))?(?:p([1-9][0-9]?))?(?:_([1-9][0-9]{0,2}))?\z`)
+	seriesOfRE  = regexp.MustCompile(`\A` + SeriesPattern)
 )
 
 // ValidSeries reports whether s is a series such as 26.7.
@@ -136,36 +144,42 @@ func ValidSeries(s string) bool { return seriesRE.MatchString(s) }
 // 26.7.3_11, 24.7.12_2.
 func ValidVersion(s string) bool { return versionRE.MatchString(s) }
 
-// SeriesOf is the series a release belongs to: 26.7.3_11 -> 26.7.
+// ValidInstalledVersion reports whether s is a release a device can report as
+// installed: a directory name, or a patch release such as 26.7.11p1.
+func ValidInstalledVersion(s string) bool { return installedRE.MatchString(s) }
+
+// SeriesOf is the series a release belongs to: 26.7.3_11 -> 26.7,
+// 26.7.11p1 -> 26.7.
 func SeriesOf(version string) (string, bool) {
-	if !ValidVersion(version) {
+	if !ValidInstalledVersion(version) {
 		return "", false
 	}
 	return seriesOfRE.FindString(version), true
 }
 
-// Key orders release names: (year, minor, patch, hotfix) with a missing patch
-// or hotfix as 0. Compare releases only through it, never as text, so 26.7.10
-// sorts after 26.7.9 and 26.7.3_11 after 26.7.3_2.
+// Key orders release names: (year, minor, patch, patch release * 1000 + hotfix)
+// with a missing part as 0. Compare releases only through it, never as text, so
+// 26.7.10 sorts after 26.7.9, 26.7.3_11 after 26.7.3_2, and 26.7.11p1 after
+// 26.7.11_9 and before 26.7.12.
 type Key [4]int
 
-// ParseKey returns the sort key of a release name.
+// ParseKey returns the sort key of an installed release name.
 func ParseKey(version string) (Key, bool) {
 	m := partsRE.FindStringSubmatch(version)
 	if m == nil {
 		return Key{}, false
 	}
-	var k Key
-	for i := 0; i < 4; i++ {
+	var n [5]int
+	for i := range n {
 		if m[i+1] != "" {
-			n, err := strconv.Atoi(m[i+1])
+			v, err := strconv.Atoi(m[i+1])
 			if err != nil {
 				return Key{}, false
 			}
-			k[i] = n
+			n[i] = v
 		}
 	}
-	return k, true
+	return Key{n[0], n[1], n[2], n[3]*1000 + n[4]}, true
 }
 
 // Compare returns -1, 0 or 1.
@@ -181,14 +195,15 @@ func (k Key) Compare(o Key) int {
 	return 0
 }
 
-// SameRelease reports whether two keys name the same x.y.z, whatever their hotfix.
+// SameRelease reports whether two keys name the same x.y.z, whatever their patch
+// release or hotfix.
 func (k Key) SameRelease(o Key) bool { return k[0] == o[0] && k[1] == o[1] && k[2] == o[2] }
 
 // AtOrAbove is the key comparison of an installed release against a target:
-// true when installed is the target, a hotfix revision of it, or later. It is
-// only the first half of the advance decision: when the installed release shares
-// the target's x.y.z, the target's directory can offer a newer hotfix revision
-// in place, and then the step is an update.
+// true when installed is the target, a patch release or hotfix revision of it,
+// or later. It is only the first half of the advance decision: when the
+// installed release shares the target's x.y.z, the target's directory can offer
+// a newer revision in place, and then the step is an update.
 func AtOrAbove(installed, target string) (bool, bool) {
 	ik, ok := ParseKey(installed)
 	if !ok {
@@ -207,6 +222,28 @@ func StripHotfix(version string) string {
 		return version[:i]
 	}
 	return version
+}
+
+// releaseOf drops an installed release's patch release and hotfix suffix,
+// leaving the release they are revisions of: 26.7.3_11 -> 26.7.3,
+// 26.7.11p1_3 -> 26.7.11.
+func releaseOf(installed string) string {
+	if i := strings.IndexAny(installed, "p_"); i >= 0 {
+		return installed[:i]
+	}
+	return installed
+}
+
+// pinName is the name a result reports for a pin set at the installed release.
+// A hotfix name (26.7.3_11) is reported as it is, which the directory grammar
+// accepts, even when the pin is its release's directory; a patch release
+// (26.7.11p1) is not a directory name, so its release (26.7.11), the directory
+// it installs from, is reported instead.
+func pinName(installed string) string {
+	if strings.IndexByte(installed, 'p') >= 0 {
+		return releaseOf(installed)
+	}
+	return installed
 }
 
 // The dead-man: after this long without an authenticated contact from an

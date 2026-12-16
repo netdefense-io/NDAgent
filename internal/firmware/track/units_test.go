@@ -51,6 +51,10 @@ func TestDirCoversAndCandidates(t *testing.T) {
 		{"26.7.3_9", "26.7.3_11", false}, // a hotfix directory holds that revision only
 		{"26.7.3", "26.7.4", false},
 		{"26.7", "26.7_1", true},
+		{"26.7.11", "26.7.11p1", true}, // a patch release is installed in place from its release's directory
+		{"26.7.11", "26.7.11p1_3", true},
+		{"26.7.11_2", "26.7.11p1", false},
+		{"26.7", "26.7p1", true},
 	} {
 		if got := DirCovers(tc.dir, tc.installed); got != tc.covers {
 			t.Errorf("DirCovers(%q, %q) = %v", tc.dir, tc.installed, got)
@@ -61,6 +65,23 @@ func TestDirCoversAndCandidates(t *testing.T) {
 	}
 	if got := DirCandidates("26.7"); !equal(got, []string{"26.7"}) {
 		t.Errorf("candidates %v", got)
+	}
+	// A name carrying a patch release is never a directory, so it is never probed.
+	for installed, want := range map[string]string{"26.7.11p1": "26.7.11", "26.7.11p1_3": "26.7.11", "26.7p1": "26.7"} {
+		if got := DirCandidates(installed); !equal(got, []string{want}) {
+			t.Errorf("DirCandidates(%q) = %v, want [%s]", installed, got, want)
+		}
+	}
+}
+
+func TestPinNameIsADirectory(t *testing.T) {
+	for installed, want := range map[string]string{
+		"26.7.11p1": "26.7.11", "26.7.11p1_3": "26.7.11", "26.7p1": "26.7",
+		"26.7.3_11": "26.7.3_11", "26.7.3": "26.7.3", "": "",
+	} {
+		if got := pinName(installed); got != want {
+			t.Errorf("pinName(%q) = %q, want %q", installed, got, want)
+		}
 	}
 }
 
@@ -130,20 +151,21 @@ func TestPlanForEnroll(t *testing.T) {
 		{"an ordinary package", statusOf(entry("curl", "OPNsense", "8.21.0", "8.22.0")), ""},
 		{"an upgrade from a repository the pin does not hold", statusOf(entry("os-netdefense-dev", "NetDefense", "1.22_1", "1.23_0")), ""},
 		{"a component catching up to the release", statusOf(entry("opnsense-update", "OPNsense", "26.7.2", "26.7.3")), ""},
-		{"the core beyond the installed release", statusOf(entry("opnsense", "OPNsense", "26.7.3_8", "26.7.4_1")), ReasonHeldUnexpectedPlan},
-		{"opnsense-update beyond", statusOf(entry("opnsense-update", "OPNsense", "26.7.3", "26.7.4")), ReasonHeldUnexpectedPlan},
-		{"base pending at the installed release", statusOf(entry("base", "OPNsense", "26.7.2", "26.7.3"), entry("kernel", "OPNsense", "26.7.2", "26.7.3")), ReasonHeldRebootPending},
-		{"base beyond the installed release", statusOf(entry("base", "OPNsense", "26.7.3", "26.7.4"), entry("kernel", "OPNsense", "26.7.3", "26.7.4")), ReasonHeldUnexpectedPlan},
+		{"the core beyond the installed release", statusOf(entry("opnsense", "OPNsense", "26.7.3_8", "26.7.4_1")), "held_unexpected_plan/release_beyond_installed"},
+		{"opnsense-update beyond", statusOf(entry("opnsense-update", "OPNsense", "26.7.3", "26.7.4")), "held_unexpected_plan/release_beyond_installed"},
+		{"the core to a version that does not parse", statusOf(entry("opnsense", "OPNsense", "26.7.3_8", "next")), "held_unexpected_plan/plan_release_unreadable"},
+		{"base pending at the installed release", statusOf(entry("base", "OPNsense", "26.7.2", "26.7.3"), entry("kernel", "OPNsense", "26.7.2", "26.7.3")), "held_reboot_pending/sets_pending"},
+		{"base beyond the installed release", statusOf(entry("base", "OPNsense", "26.7.3", "26.7.4"), entry("kernel", "OPNsense", "26.7.3", "26.7.4")), "held_unexpected_plan/release_beyond_installed"},
 		{"a new package", func() *opnapi.FirmwareUpgradeStatus {
 			s := statusOf()
 			s.NewPackages = []opnapi.FirmwarePackageEntry{{Name: "x", Repository: "OPNsense", NewVersion: "1"}}
 			return s
-		}(), ReasonHeldUnexpectedPlan},
+		}(), "held_unexpected_plan/packages_added_or_removed"},
 		{"a package removed", func() *opnapi.FirmwareUpgradeStatus {
 			s := statusOf()
 			s.RemovePackages = []opnapi.FirmwarePackageEntry{{Name: "x", Repository: "OPNsense", NewVersion: "1"}}
 			return s
-		}(), ReasonHeldUnexpectedPlan},
+		}(), "held_unexpected_plan/packages_added_or_removed"},
 		{"a new package from another repository", func() *opnapi.FirmwareUpgradeStatus {
 			s := statusOf()
 			s.NewPackages = []opnapi.FirmwarePackageEntry{{Name: "x", Repository: "Other", NewVersion: "1"}}
@@ -153,7 +175,7 @@ func TestPlanForEnroll(t *testing.T) {
 			s := statusOf()
 			s.DowngradePackages = []opnapi.FirmwarePackageEntry{{Name: "x", Repository: "Other"}}
 			return s
-		}(), ReasonHeldDowngradeRisk},
+		}(), "held_downgrade_risk"},
 		// The final build of a series is offered the next one whatever it is pinned to
 		// (the offer is a file of that build), so an offer says nothing about the pin:
 		// it holds no enroll, and its sets are no queued reboot.
@@ -172,7 +194,7 @@ func TestPlanForEnroll(t *testing.T) {
 			s := statusOf()
 			s.CheckABI, s.InstalledABI = "27.1", "26.7"
 			return s
-		}(), ReasonHeldUnexpectedPlan},
+		}(), "held_unexpected_plan/abi_mismatch"},
 		{"a same-version reinstall", func() *opnapi.FirmwareUpgradeStatus {
 			s := statusOf()
 			s.ReinstallPackages = []opnapi.FirmwarePackageEntry{{Name: "opnsense", Repository: "OPNsense", NewVersion: "26.7.3_8"}}
@@ -186,8 +208,8 @@ func TestPlanForEnroll(t *testing.T) {
 			t.Errorf("%s: held for %s (%s)", tc.name, h.Reason, h.Why)
 		case tc.reason != "" && h == nil:
 			t.Errorf("%s: accepted, want %s", tc.name, tc.reason)
-		case tc.reason != "" && h.Reason != tc.reason:
-			t.Errorf("%s: held for %s (%s), want %s", tc.name, h.Reason, h.Why, tc.reason)
+		case tc.reason != "" && heldOf(h) != tc.reason:
+			t.Errorf("%s: held for %s (%s), want %s", tc.name, heldOf(h), h.Why, tc.reason)
 		}
 	}
 }
@@ -219,17 +241,17 @@ func TestPlanForAdvance(t *testing.T) {
 		{"offers less than the target", statusOf(core("26.7.3_11", "26.7.4_1")), "26.7.3_11", "26.7.5", true, planBehindTarget, "", ""},
 		{"offers nothing at all though the device is below the target", statusOf(), "26.7.3_11", "26.7.5", true, planBehindTarget, "", ""},
 		{"a hotfix below a hotfix target", statusOf(core("24.7.12_2", "24.7.12_3")), "24.7.12_2", "24.7.12_4", true, planBehindTarget, "", ""},
-		{"beyond the target", statusOf(core("26.7.3_11", "26.7.6")), "26.7.3_11", "26.7.5", true, planHeld, ReasonHeldUnexpectedPlan, ""},
-		{"a core that is not above the installed one", statusOf(core("26.7.3_11", "26.7.3_9")), "26.7.3_11", "26.7.3", false, planHeld, ReasonHeldUnexpectedPlan, ""},
-		{"a name the agent cannot compare", statusOf(core("26.7.3_11", "26.7.x")), "26.7.3_11", "26.7.5", true, planHeld, ReasonHeldUnexpectedPlan, ""},
-		{"base without kernel", statusOf(core("26.7.3_11", "26.7.5"), entry("base", "OPNsense", "26.7.3", "26.7.4")), "26.7.3_11", "26.7.5", true, planHeld, ReasonHeldUnexpectedPlan, ""},
-		{"base and kernel at different releases", statusOf(core("26.7.3_11", "26.7.5"), entry("base", "OPNsense", "26.7.3", "26.7.4"), entry("kernel", "OPNsense", "26.7.3", "26.7.5")), "26.7.3_11", "26.7.5", true, planHeld, ReasonHeldUnexpectedPlan, ""},
-		{"base that does not match opnsense-update", statusOf(core("26.7.3_11", "26.7.5"), entry("opnsense-update", "OPNsense", "26.7.3", "26.7.4_1"), entry("base", "OPNsense", "26.7.3", "26.7.5"), entry("kernel", "OPNsense", "26.7.3", "26.7.5")), "26.7.3_11", "26.7.5", true, planHeld, ReasonHeldUnexpectedPlan, ""},
+		{"beyond the target", statusOf(core("26.7.3_11", "26.7.6")), "26.7.3_11", "26.7.5", true, planHeld, "held_unexpected_plan/release_beyond_target", ""},
+		{"a core that is not above the installed one", statusOf(core("26.7.3_11", "26.7.3_9")), "26.7.3_11", "26.7.3", false, planHeld, "held_unexpected_plan/release_not_above_installed", ""},
+		{"a name the agent cannot compare", statusOf(core("26.7.3_11", "26.7.x")), "26.7.3_11", "26.7.5", true, planHeld, "held_unexpected_plan/plan_release_unreadable", ""},
+		{"base without kernel", statusOf(core("26.7.3_11", "26.7.5"), entry("base", "OPNsense", "26.7.3", "26.7.4")), "26.7.3_11", "26.7.5", true, planHeld, "held_unexpected_plan/sets_inconsistent", ""},
+		{"base and kernel at different releases", statusOf(core("26.7.3_11", "26.7.5"), entry("base", "OPNsense", "26.7.3", "26.7.4"), entry("kernel", "OPNsense", "26.7.3", "26.7.5")), "26.7.3_11", "26.7.5", true, planHeld, "held_unexpected_plan/sets_inconsistent", ""},
+		{"base that does not match opnsense-update", statusOf(core("26.7.3_11", "26.7.5"), entry("opnsense-update", "OPNsense", "26.7.3", "26.7.4_1"), entry("base", "OPNsense", "26.7.3", "26.7.5"), entry("kernel", "OPNsense", "26.7.3", "26.7.5")), "26.7.3_11", "26.7.5", true, planHeld, "held_unexpected_plan/sets_inconsistent", ""},
 		{"a downgrade", func() *opnapi.FirmwareUpgradeStatus {
 			s := statusOf(core("26.7.3_11", "26.7.5"))
 			s.DowngradePackages = []opnapi.FirmwarePackageEntry{{Name: "curl"}}
 			return s
-		}(), "26.7.3_11", "26.7.5", true, planHeld, ReasonHeldDowngradeRisk, ""},
+		}(), "26.7.3_11", "26.7.5", true, planHeld, "held_downgrade_risk", ""},
 		{"a major upgrade on offer is no reason to hold a minor step", func() *opnapi.FirmwareUpgradeStatus {
 			s := statusOf()
 			s.UpgradeMajorVersion = "26.7"
@@ -247,8 +269,8 @@ func TestPlanForAdvance(t *testing.T) {
 			t.Errorf("%s: kind %v (%s), want %v", tc.name, kind, why, tc.kind)
 			continue
 		}
-		if kind == planHeld && h.Reason != tc.reason {
-			t.Errorf("%s: held for %s (%s), want %s", tc.name, h.Reason, h.Why, tc.reason)
+		if kind == planHeld && heldOf(h) != tc.reason {
+			t.Errorf("%s: held for %s (%s), want %s", tc.name, heldOf(h), h.Why, tc.reason)
 		}
 		if kind == planLands && tc.wantVersion != "" && version != tc.wantVersion {
 			t.Errorf("%s: lands on %q, want %q", tc.name, version, tc.wantVersion)
@@ -588,37 +610,37 @@ func TestPlanForMajor(t *testing.T) {
 		{"another series on offer", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.UpgradeMajorVersion = "27.1"
 			s.UpgradeSets = offerSets("27.1")
-		}), majorHeld, ReasonHeldUnexpectedPlan},
-		{"an offer with no sets", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets = nil }), majorHeld, ReasonHeldUnexpectedPlan},
-		{"two sets", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets = s.UpgradeSets[:2] }), majorHeld, ReasonHeldUnexpectedPlan},
+		}), majorHeld, "held_unexpected_plan/other_series_offered"},
+		{"an offer with no sets", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets = nil }), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
+		{"two sets", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets = s.UpgradeSets[:2] }), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
 		{"four sets", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.UpgradeSets = append(s.UpgradeSets, opnapi.FirmwareUpgradeSet{Name: "extra", Size: 1, NewVersion: "26.7"})
-		}), majorHeld, ReasonHeldUnexpectedPlan},
-		{"a set listed twice", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[2] = s.UpgradeSets[1] }), majorHeld, ReasonHeldUnexpectedPlan},
-		{"a set of another name", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[1].Name = "firmware" }), majorHeld, ReasonHeldUnexpectedPlan},
-		{"a set at another release", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[1].NewVersion = "26.7.1" }), majorHeld, ReasonHeldUnexpectedPlan},
-		{"a set with no size", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[0].Size = -1 }), majorHeld, ReasonHeldUnexpectedPlan},
-		{"a set of size zero", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[0].Size = 0 }), majorHeld, ReasonHeldUnexpectedPlan},
-		{"a check against another ABI", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.CheckABI, s.InstalledABI = "26.7", "26.1" }), majorHeld, ReasonHeldUnexpectedPlan},
+		}), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
+		{"a set listed twice", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[2] = s.UpgradeSets[1] }), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
+		{"a set of another name", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[1].Name = "firmware" }), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
+		{"a set at another release", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[1].NewVersion = "26.7.1" }), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
+		{"a set with no size", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[0].Size = -1 }), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
+		{"a set of size zero", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.UpgradeSets[0].Size = 0 }), majorHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
+		{"a check against another ABI", offer(func(s *opnapi.FirmwareUpgradeStatus) { s.CheckABI, s.InstalledABI = "26.7", "26.1" }), majorHeld, "held_unexpected_plan/abi_mismatch"},
 		{"a downgrade", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.DowngradePackages = []opnapi.FirmwarePackageEntry{{Name: "curl", Repository: "OPNsense"}}
-		}), majorHeld, ReasonHeldDowngradeRisk},
+		}), majorHeld, "held_downgrade_risk"},
 		{"a minor reboot pending: base and kernel in the plan", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.UpgradePackages = []opnapi.FirmwarePackageEntry{
 				entry("base", "OPNsense", "26.1.10", "26.1.11"), entry("kernel", "OPNsense", "26.1.10", "26.1.11")}
-		}), majorHeld, ReasonHeldRebootPending},
+		}), majorHeld, "held_reboot_pending/sets_pending"},
 		{"a real upgrade pending: a hotfix race", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.UpgradePackages = []opnapi.FirmwarePackageEntry{entry("opnsense", "OPNsense", "26.1.11_9", "26.1.11_10")}
-		}), majorHeld, ReasonHeldUnexpectedPlan},
+		}), majorHeld, "held_unexpected_plan/changes_besides_upgrade"},
 		{"an ordinary package upgrade pending", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.UpgradePackages = []opnapi.FirmwarePackageEntry{entry("curl", "OPNsense", "8.21.0", "8.22.0")}
-		}), majorHeld, ReasonHeldUnexpectedPlan},
+		}), majorHeld, "held_unexpected_plan/changes_besides_upgrade"},
 		{"a new package", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.NewPackages = []opnapi.FirmwarePackageEntry{{Name: "x", Repository: "OPNsense", NewVersion: "1"}}
-		}), majorHeld, ReasonHeldUnexpectedPlan},
+		}), majorHeld, "held_unexpected_plan/changes_besides_upgrade"},
 		{"a package removed", offer(func(s *opnapi.FirmwareUpgradeStatus) {
 			s.RemovePackages = []opnapi.FirmwarePackageEntry{{Name: "x", Repository: "OPNsense", NewVersion: "1"}}
-		}), majorHeld, ReasonHeldUnexpectedPlan},
+		}), majorHeld, "held_unexpected_plan/changes_besides_upgrade"},
 	}
 	for _, tc := range cases {
 		kind, h := NewPlan(tc.st).forMajor("26.7")
@@ -630,8 +652,8 @@ func TestPlanForMajor(t *testing.T) {
 			t.Errorf("%s: kind %v (%s), want %v", tc.name, kind, why, tc.kind)
 			continue
 		}
-		if kind == majorHeld && h.Reason != tc.reason {
-			t.Errorf("%s: held for %s (%s), want %s", tc.name, h.Reason, h.Why, tc.reason)
+		if kind == majorHeld && heldOf(h) != tc.reason {
+			t.Errorf("%s: held for %s (%s), want %s", tc.name, heldOf(h), h.Why, tc.reason)
 		}
 		if kind != majorHeld && h != nil {
 			t.Errorf("%s: a verdict that holds nothing carries a hold: %+v", tc.name, h)
@@ -655,4 +677,14 @@ func TestPlanReadsTheOfferWhateverTheStatusSays(t *testing.T) {
 			t.Errorf("status %q, no offer: kind %v", status, kind)
 		}
 	}
+}
+
+// heldOf is a plan's hold as "<reason>/<check>", or the reason alone when it takes
+// no label, and notes the label as one a test saw.
+func heldOf(h *held) string {
+	if h.Check == "" {
+		return h.Reason
+	}
+	seenChecks.Store(h.Check, true)
+	return h.Reason + "/" + h.Check
 }

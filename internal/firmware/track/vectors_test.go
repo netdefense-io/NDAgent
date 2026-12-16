@@ -21,8 +21,8 @@ var vectorDigests = map[string]string{
 	"dead-man.json":        "71041fe7855b77f17eebf4869dcb3d9d3815b48868a54d432686b516f5b8f171",
 	"failure-details.json": "554acb0cc3fcb31c2542d7103fdd6f7885d65b8cac803c9bb53c87e115f361c6",
 	"payloads.json":        "43cd15111232517aa62f9e1353b657c6d56e1a3c5907a36da0faa41a5fb005bf",
-	"results.json":         "dbd40198e518dc6b09e0fe1eb339ecf7620ffd099c639f516934fb90d8d25267",
-	"versions.json":        "f99fa1bcf27cdfceeff8af3f8c7b9ea7b3c9deff2c9119f73909f3d477020cb5",
+	"results.json":         "d3e7b067e191f469114b52b54f3be4083ad9a4e629ebd887959803afc87e2aa1",
+	"versions.json":        "3c7692aa6ea0204d4d8d11612d8470dc337e05c5896590e2ef3177a8de500b04",
 }
 
 const vectorDir = "testdata/firmware-track"
@@ -86,9 +86,10 @@ func TestVectorFilesAreTheSharedOnes(t *testing.T) {
 // --- versions.json -------------------------------------------------------------
 
 type versionVectors struct {
-	SeriesPattern  string `json:"series_pattern"`
-	VersionPattern string `json:"version_pattern"`
-	SeriesOf       []struct {
+	SeriesPattern           string `json:"series_pattern"`
+	VersionPattern          string `json:"version_pattern"`
+	InstalledVersionPattern string `json:"installed_version_pattern"`
+	SeriesOf                []struct {
 		Version     string `json:"version"`
 		Series      string `json:"series"`
 		Description string `json:"description"`
@@ -103,10 +104,16 @@ type versionVectors struct {
 		AtOrAbove   bool   `json:"at_or_above"`
 		Description string `json:"description"`
 	} `json:"comparisons"`
+	Keys []struct {
+		Version     string `json:"version"`
+		Key         Key    `json:"key"`
+		Description string `json:"description"`
+	} `json:"keys"`
 	Vectors []struct {
 		Value       string `json:"value"`
 		Series      bool   `json:"series"`
 		Version     bool   `json:"version"`
+		Installed   bool   `json:"installed"`
 		Description string `json:"description"`
 	} `json:"vectors"`
 	SeriesHops []struct {
@@ -141,6 +148,9 @@ func TestVersionPatternsAreTheSharedOnes(t *testing.T) {
 	if VersionPattern != v.VersionPattern {
 		t.Errorf("version pattern %q, the vectors carry %q", VersionPattern, v.VersionPattern)
 	}
+	if InstalledVersionPattern != v.InstalledVersionPattern {
+		t.Errorf("installed version pattern %q, the vectors carry %q", InstalledVersionPattern, v.InstalledVersionPattern)
+	}
 }
 
 func TestVersionNamesAgreeWithEveryVector(t *testing.T) {
@@ -155,6 +165,29 @@ func TestVersionNamesAgreeWithEveryVector(t *testing.T) {
 		}
 		if got := ValidVersion(vec.Value); got != vec.Version {
 			t.Errorf("%s (%q): ValidVersion = %v, want %v", vec.Description, vec.Value, got, vec.Version)
+		}
+		if got := ValidInstalledVersion(vec.Value); got != vec.Installed {
+			t.Errorf("%s (%q): ValidInstalledVersion = %v, want %v", vec.Description, vec.Value, got, vec.Installed)
+		}
+		// A key exists exactly for an installed name, and a series follows from one.
+		if _, ok := ParseKey(vec.Value); ok != vec.Installed {
+			t.Errorf("%s (%q): ParseKey ok = %v, want %v", vec.Description, vec.Value, ok, vec.Installed)
+		}
+		if _, ok := SeriesOf(vec.Value); ok != vec.Installed {
+			t.Errorf("%s (%q): SeriesOf ok = %v, want %v", vec.Description, vec.Value, ok, vec.Installed)
+		}
+	}
+}
+
+func TestReleaseKeysAgreeWithEveryVector(t *testing.T) {
+	var v versionVectors
+	loadVectors(t, "versions.json", &v)
+	if len(v.Keys) == 0 {
+		t.Fatal("the vectors carry no keys")
+	}
+	for _, vec := range v.Keys {
+		if got, ok := ParseKey(vec.Version); !ok || got != vec.Key {
+			t.Errorf("%s: ParseKey(%q) = %v, %v; want %v", vec.Description, vec.Version, got, ok, vec.Key)
 		}
 	}
 }
@@ -226,6 +259,14 @@ func TestStripHotfix(t *testing.T) {
 	} {
 		if got := StripHotfix(in); got != want {
 			t.Errorf("StripHotfix(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// releaseOf also drops a patch release: the directory an installed name comes from.
+	for in, want := range map[string]string{
+		"26.7.3_11": "26.7.3", "26.7.3": "26.7.3", "26.7.11p1": "26.7.11", "26.7.11p1_3": "26.7.11", "26.7p1": "26.7",
+	} {
+		if got := releaseOf(in); got != want {
+			t.Errorf("releaseOf(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -447,20 +488,23 @@ func equalStrings(a, b []string) bool {
 // --- results.json --------------------------------------------------------------
 
 type resultVectors struct {
-	Outcomes        []string          `json:"outcomes"`
-	Reasons         []string          `json:"reasons"`
-	HeldReasons     []string          `json:"held_reasons"`
-	ReleasedReasons []string          `json:"released_reasons"`
-	RequiredKeys    []string          `json:"required_keys"`
-	VersionKeys     []string          `json:"version_keys"`
-	OptionalKeys    []string          `json:"optional_keys"`
-	Kinds           []string          `json:"kinds"`
-	Notes           []string          `json:"notes"`
-	NotesMax        int               `json:"notes_max"`
-	ReinstallMax    int               `json:"reinstall_entries_max"`
-	MaxSize         int               `json:"max_size"`
-	Raw             []json.RawMessage `json:"vectors"`
-	Vectors         []resultVector    `json:"-"`
+	Outcomes        []string            `json:"outcomes"`
+	Reasons         []string            `json:"reasons"`
+	HeldReasons     []string            `json:"held_reasons"`
+	ReleasedReasons []string            `json:"released_reasons"`
+	RequiredKeys    []string            `json:"required_keys"`
+	VersionKeys     []string            `json:"version_keys"`
+	InstalledKeys   []string            `json:"installed_keys"`
+	OptionalKeys    []string            `json:"optional_keys"`
+	Kinds           []string            `json:"kinds"`
+	Notes           []string            `json:"notes"`
+	NotesMax        int                 `json:"notes_max"`
+	Checks          []string            `json:"checks"`
+	ChecksByReason  map[string][]string `json:"checks_by_reason"`
+	ReinstallMax    int                 `json:"reinstall_entries_max"`
+	MaxSize         int                 `json:"max_size"`
+	Raw             []json.RawMessage   `json:"vectors"`
+	Vectors         []resultVector      `json:"-"`
 }
 
 type resultVector struct {
@@ -528,7 +572,10 @@ func TestResultVocabularyIsTheSharedOne(t *testing.T) {
 	if !equalStrings(v.VersionKeys, []string{"from_version", "to_version", "target_version", "pinned_version"}) {
 		t.Errorf("version keys: the vectors say %v", v.VersionKeys)
 	}
-	if !equalStrings(v.OptionalKeys, []string{"kind", "notes", "revision"}) {
+	if !equalStrings(v.InstalledKeys, []string{"from_version", "to_version"}) {
+		t.Errorf("installed keys: the vectors say %v", v.InstalledKeys)
+	}
+	if !equalStrings(v.OptionalKeys, []string{"kind", "notes", "revision", "check"}) {
 		t.Errorf("optional keys: the vectors say %v", v.OptionalKeys)
 	}
 	if !equalStrings(v.Kinds, []string{KindMajor}) {
@@ -536,6 +583,18 @@ func TestResultVocabularyIsTheSharedOne(t *testing.T) {
 	}
 	if !equalStrings(v.Notes, noteTokens) {
 		t.Errorf("notes: the vectors say %v, the agent has %v", v.Notes, noteTokens)
+	}
+	if !equalStrings(v.Checks, checks) {
+		t.Errorf("checks: the vectors say %v, the agent has %v", v.Checks, checks)
+	}
+	// Each reason's list in order; the order of the map's keys is no contract.
+	if len(v.ChecksByReason) != len(checksByReason) {
+		t.Errorf("checks by reason: the vectors name %d reasons, the agent %d", len(v.ChecksByReason), len(checksByReason))
+	}
+	for reason, want := range v.ChecksByReason {
+		if !equalStrings(checksByReason[reason], want) {
+			t.Errorf("checks of %s: the vectors say %v, the agent has %v", reason, want, checksByReason[reason])
+		}
 	}
 	if v.NotesMax != notesMax {
 		t.Errorf("notes bound %d, the vectors say %d", notesMax, v.NotesMax)

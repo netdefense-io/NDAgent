@@ -140,15 +140,18 @@ func TestOfferReadUnderStatusUpdateStillStartsTheHop(t *testing.T) {
 
 // No fresh, clean, current check, no request.
 func TestNoMajorRequestWithoutAFreshCleanCheck(t *testing.T) {
-	for name, tweak := range map[string]func(*simDevice){
-		"no result at all: every check request is dropped": func(d *simDevice) { d.dropChecks = 100 },
-		"a check that could not use the mirror":            func(d *simDevice) { d.checkFailsAs = "repository" },
-		"a result made for another release":                func(d *simDevice) { d.hop.staleCheck = "26.1.9" },
+	for name, tc := range map[string]struct {
+		tweak func(*simDevice)
+		held  string
+	}{
+		"no result at all: every check request is dropped": {func(d *simDevice) { d.dropChecks = 100 }, "held_check_failed/firmware_check_failed"},
+		"a check that could not use the mirror":            {func(d *simDevice) { d.checkFailsAs = "repository" }, "held_check_failed/firmware_check_unusable"},
+		"a result made for another release":                {func(d *simDevice) { d.hop.staleCheck = "26.1.9" }, "held_check_failed/firmware_check_unusable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := hopRig(t)
-			r.dev.do(tweak) // after the enrollment, which needs a clean check of its own
-			res := wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldCheckFailed)
+			r.dev.do(tc.tweak) // after the enrollment, which needs a clean check of its own
+			res := wantHeld(t, r.run(hopPayload(approveFinalHotfix)), tc.held)
 			wantHop(t, res)
 			if r.dev.posts() != 0 {
 				t.Errorf("the request was made without a usable check: %v", r.dev.Calls())
@@ -172,22 +175,22 @@ func TestOfferIsReReadRightBeforeThePost(t *testing.T) {
 			d.checked.UpgradeMajorVersion, d.checked.UpgradeSets = "", nil
 		}, OutcomeNoop, ReasonTargetNotYetOffered},
 		"another check ran": {func(d *simDevice) { d.checked.LastCheck = "Mon Oct 12 23:59:59 UTC 2026" },
-			OutcomeHeld, ReasonHeldCheckFailed},
-		"the result was flushed": {func(d *simDevice) { d.checked = nil }, OutcomeHeld, ReasonHeldCheckFailed},
+			OutcomeHeld, "held_check_failed/firmware_check_unusable"},
+		"the result was flushed": {func(d *simDevice) { d.checked = nil }, OutcomeHeld, "held_check_failed/firmware_check_unusable"},
 		"the sets changed": {func(d *simDevice) {
 			d.checked.UpgradeSets = d.checked.UpgradeSets[:2]
-		}, OutcomeHeld, ReasonHeldUnexpectedPlan},
+		}, OutcomeHeld, "held_unexpected_plan/upgrade_sets_unexpected"},
 		"a hotfix is pending": {func(d *simDevice) {
 			d.checked.UpgradePackages = append(d.checked.UpgradePackages,
 				opnapi.FirmwarePackageEntry{Name: "curl", Repository: "OPNsense", CurrentVersion: "8.20.0", NewVersionAlt: "8.21.0"})
-		}, OutcomeHeld, ReasonHeldUnexpectedPlan},
+		}, OutcomeHeld, "held_unexpected_plan/changes_besides_upgrade"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := hopRig(t)
 			// disk-free is the last read before the record: a change here is one the waits
 			// of the steps in between could have let happen.
 			r.dev.onCall("disk-free", tc.change)
-			res := wantResult(t, r.run(hopPayload(approveFinalHotfix)), tc.outcome, tc.reason)
+			res := wantOutcome(t, r.run(hopPayload(approveFinalHotfix)), tc.outcome, tc.reason)
 			// The boot environment was made before the re-read, and the agent never removes
 			// one: the answer says so, so the board does.
 			wantHop(t, res, NoteBootEnvironmentMade)
@@ -216,7 +219,7 @@ func TestAPlanWithARealUpgradeEntryHoldsEvenThoughTheOfferIsThere(t *testing.T) 
 		c.pkgs = map[string]string{"curl": "8.21.0", "pkg": "2.3.1_1"}
 		d.folders["26.1.11"] = c
 	})
-	res := wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldUnexpectedPlan)
+	res := wantHeld(t, r.run(hopPayload(approveFinalHotfix)), "held_unexpected_plan/changes_besides_upgrade")
 	wantHop(t, res)
 	if r.dev.posts() != 0 {
 		t.Error("the upgrade was requested over a pending update")

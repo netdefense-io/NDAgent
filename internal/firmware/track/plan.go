@@ -119,11 +119,11 @@ func (p Plan) anyOther() bool {
 	return len(p.of(p.Upgrades)) > 0 || len(p.of(p.News)) > 0 || len(p.of(p.Removes)) > 0
 }
 
-// held is the verdict of a plan that a step refuses: the reason it is held for,
-// and a sentence for the log.
+// held is the verdict of a plan that a step refuses: the hold (its reason and
+// label) and a sentence for the log.
 type held struct {
-	Reason string
-	Why    string
+	Hold
+	Why string
 }
 
 // common refuses what no step accepts: a downgrade, a check that ran against
@@ -134,9 +134,9 @@ type held struct {
 func (p Plan) common() *held {
 	switch {
 	case len(p.Downgrades) > 0:
-		return &held{ReasonHeldDowngradeRisk, "the plan would downgrade " + p.Downgrades[0].Name}
+		return &held{heldDowngradeRisk, "the plan would downgrade " + p.Downgrades[0].Name}
 	case p.Crossing:
-		return &held{ReasonHeldUnexpectedPlan, "the check ran against another ABI than the installed one"}
+		return &held{heldABIMismatch, "the check ran against another ABI than the installed one"}
 	}
 	return nil
 }
@@ -152,7 +152,7 @@ func (p Plan) forEnroll(installed string) *held {
 	}
 	ik, ok := ParseKey(installed)
 	if !ok {
-		return &held{ReasonHeldCheckFailed, "the installed release is not one the agent can compare"}
+		return &held{heldInstalledReleaseUnreadable, "the installed release is not one the agent can compare"}
 	}
 	// The release is the core package, opnsense-update, base and kernel. Any of
 	// them moving to a later x.y.z than the installed one is a plan beyond the
@@ -162,15 +162,18 @@ func (p Plan) forEnroll(installed string) *held {
 			continue
 		}
 		k, ok := ParseKey(entryVersion(e))
-		if !ok || (k.Compare(ik) > 0 && !k.SameRelease(ik)) {
-			return &held{ReasonHeldUnexpectedPlan, e.Name + " would move to " + entryVersion(e) + ", beyond the installed " + installed}
+		if !ok {
+			return &held{heldPlanReleaseUnreadable, e.Name + " would move to " + entryVersion(e) + ", which the agent cannot compare with the installed " + installed}
+		}
+		if k.Compare(ik) > 0 && !k.SameRelease(ik) {
+			return &held{heldReleaseBeyondInstalled, e.Name + " would move to " + entryVersion(e) + ", beyond the installed " + installed}
 		}
 	}
 	if p.SetsPending() {
-		return &held{ReasonHeldRebootPending, "base or kernel is pending, a reboot is queued"}
+		return &held{heldSetsPending, "base or kernel is pending, a reboot is queued"}
 	}
 	if len(p.of(p.News)) > 0 || len(p.of(p.Removes)) > 0 {
-		return &held{ReasonHeldUnexpectedPlan, "the plan adds or removes packages"}
+		return &held{heldPackagesAddedOrRemoved, "the plan adds or removes packages"}
 	}
 	return nil
 }
@@ -203,10 +206,10 @@ func (p Plan) forAdvance(installed, target string, needsCore bool) (advanceKind,
 	kernel, hasKernel := p.find("kernel")
 	update, hasUpdate := p.find("opnsense-update")
 	if hasBase != hasKernel || (hasBase && entryVersion(base) != entryVersion(kernel)) {
-		return planHeld, &held{ReasonHeldUnexpectedPlan, "base and kernel are not planned together at one release"}, ""
+		return planHeld, &held{heldSetsInconsistent, "base and kernel are not planned together at one release"}, ""
 	}
 	if hasBase && hasUpdate && entryVersion(base) != StripHotfix(entryVersion(update)) {
-		return planHeld, &held{ReasonHeldUnexpectedPlan, "base and kernel do not match the opnsense-update package the plan installs"}, ""
+		return planHeld, &held{heldSetsInconsistent, "base and kernel do not match the opnsense-update package the plan installs"}, ""
 	}
 
 	core, hasCore := p.Core()
@@ -226,16 +229,16 @@ func (p Plan) forAdvance(installed, target string, needsCore bool) (advanceKind,
 	tk, tok := ParseKey(target)
 	ik, iok := ParseKey(installed)
 	if !ok || !tok || !iok {
-		return planHeld, &held{ReasonHeldUnexpectedPlan, "the plan names a release the agent cannot compare (" + version + ")"}, ""
+		return planHeld, &held{heldPlanReleaseUnreadable, "the plan names a release the agent cannot compare (" + version + ")"}, ""
 	}
 	switch {
 	case k.Compare(ik) <= 0:
-		return planHeld, &held{ReasonHeldUnexpectedPlan, "the plan's core package " + version + " is not above the installed " + installed}, ""
+		return planHeld, &held{heldReleaseNotAboveInstalled, "the plan's core package " + version + " is not above the installed " + installed}, ""
 	case !k.SameRelease(tk):
 		if k.Compare(tk) < 0 {
 			return planBehindTarget, nil, ""
 		}
-		return planHeld, &held{ReasonHeldUnexpectedPlan, "the plan moves to " + version + ", beyond the target " + target}, ""
+		return planHeld, &held{heldReleaseBeyondTarget, "the plan moves to " + version + ", beyond the target " + target}, ""
 	case k.Compare(tk) < 0:
 		return planBehindTarget, nil, ""
 	}
@@ -282,20 +285,20 @@ func (p Plan) forMajor(major string) (majorKind, *held) {
 		return majorNoOffer, nil
 	}
 	if p.Major != major {
-		return majorHeld, &held{ReasonHeldUnexpectedPlan, "the check offers " + p.Major + ", not " + major}
+		return majorHeld, &held{heldOtherSeriesOffered, "the check offers " + p.Major + ", not " + major}
 	}
 	if why := p.setsProblem(major); why != "" {
-		return majorHeld, &held{ReasonHeldUnexpectedPlan, why}
+		return majorHeld, &held{heldUpgradeSetsUnexpected, why}
 	}
 	switch {
 	case p.Crossing:
-		return majorHeld, &held{ReasonHeldUnexpectedPlan, "the check ran against another ABI than the installed one"}
+		return majorHeld, &held{heldABIMismatch, "the check ran against another ABI than the installed one"}
 	case len(p.Downgrades) > 0:
-		return majorHeld, &held{ReasonHeldDowngradeRisk, "the plan would downgrade " + p.Downgrades[0].Name}
+		return majorHeld, &held{heldDowngradeRisk, "the plan would downgrade " + p.Downgrades[0].Name}
 	case p.SetsPending():
-		return majorHeld, &held{ReasonHeldRebootPending, "base or kernel is in the plan, a reboot is queued"}
+		return majorHeld, &held{heldSetsPending, "base or kernel is in the plan, a reboot is queued"}
 	case p.anyOther():
-		return majorHeld, &held{ReasonHeldUnexpectedPlan, "the plan holds a change from OPNsense's repositories besides the series upgrade"}
+		return majorHeld, &held{heldChangesBesidesUpgrade, "the plan holds a change from OPNsense's repositories besides the series upgrade"}
 	}
 	return majorOffered, nil
 }

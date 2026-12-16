@@ -112,7 +112,7 @@ func TestRevision_ACatalogThatCannotBeReadIsACheckFailure(t *testing.T) {
 	fp := r.dev.fingerprint()
 	r.dev.catalogErr = errors.New("database is locked")
 	out := r.run(advanceWith(approve573, map[string]string{"26.7": fp}))
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	res := wantHeld(t, out, "held_check_failed/catalog_unreadable")
 	wantRevision(t, res, "")
 	if r.dev.count("update") != 0 {
 		t.Errorf("calls %v", r.dev.Calls())
@@ -133,7 +133,7 @@ func TestRevision_APlanThatTheCatalogDoesNotHoldIsACheckFailure(t *testing.T) {
 		d.folders["26.7.3"] = c
 	}
 	out := r.run(advanceWith(approve573, map[string]string{"26.7": fp}))
-	wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, out, "held_check_failed/plan_not_in_catalog")
 	if r.dev.count("update") != 0 {
 		t.Errorf("calls %v", r.dev.Calls())
 	}

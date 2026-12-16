@@ -105,7 +105,7 @@ func (e *Engine) resolveTriggered(ctx context.Context, o *op, row Row) (*Outcome
 		}
 		// The job is triggered, so the hold is the series upgrade's when it was one:
 		// the answer carries its kind and notes.
-		return e.hold(o, ReasonHeldCheckFailed), true
+		return e.hold(o, heldUpdateNotSettled), true
 	}
 	if o.job.isHop() {
 		return e.resolveHop(ctx, o, row, meta)
@@ -210,7 +210,7 @@ func (e *Engine) resolveUntriggered(ctx context.Context, o *op, row Row) (*Outco
 	if intact {
 		o.pinned = st.PinnedVersion
 	}
-	return e.hold(o, ReasonHeldCheckFailed), true
+	return e.hold(o, heldUpdateNotSettled), true
 }
 
 // stillUnresolved keeps a task IN_PROGRESS until its time is up, and ends it
@@ -225,7 +225,7 @@ func (e *Engine) stillUnresolved(o *op) (*Outcome, bool) {
 	}
 	if o.job.Action == ActionAdvance && o.job.Phase != PhaseTriggered {
 		e.log.Warnw("An advance that requested no update could not be settled before its time ran out; holding", "task_id", o.in.TaskID)
-		return e.hold(o, ReasonHeldCheckFailed), true
+		return e.hold(o, heldUpdateNotSettled), true
 	}
 	return e.fail(o, "The firmware %s could not be settled before the task's time ran out", o.job.Action), true
 }

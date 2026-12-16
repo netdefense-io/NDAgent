@@ -147,7 +147,7 @@ func TestDurability_NothingIsRequestedOnARecordThatMayBeLost(t *testing.T) {
 			Persist: func(Job) error { return errors.New("the task store is read-only") },
 		})
 		r.checkOutcome(p, out)
-		wantHop(t, wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed), NoteBootEnvironmentMade)
+		wantHop(t, wantHeld(t, out, "held_check_failed/record_write_failed"), NoteBootEnvironmentMade)
 		if r.dev.posts() != 0 {
 			t.Error("the request was made on a record that may be lost")
 		}
@@ -179,7 +179,7 @@ func TestDurability_NothingIsRequestedOnARecordThatMayBeLost(t *testing.T) {
 			Persist: func(Job) error { persisted = true; return nil },
 		})
 		r.checkOutcome(p, out)
-		wantHop(t, wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed), NoteBootEnvironmentMade)
+		wantHop(t, wantHeld(t, out, "held_check_failed/record_write_failed"), NoteBootEnvironmentMade)
 		if r.dev.posts() != 0 {
 			t.Error("the request was made on a record that may be lost")
 		}

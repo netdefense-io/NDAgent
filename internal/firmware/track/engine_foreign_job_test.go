@@ -166,7 +166,7 @@ func TestAdvance_ARequestDroppedTwiceByForeignJobsIsHeldAsBusyWithThePinBack(t *
 	r.simulateTime()
 	out := r.runBounded(advancePayload(TrackFast, true, approve573))
 
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	res := wantHeld(t, out, "held_firmware_busy/request_dropped")
 	wantVersions(t, res, "26.7.3_8", "26.7.3_8", "26.7.3", "26.7.3_8")
 	if n := r.dev.count("update"); n != 2 {
 		t.Errorf("the update was requested %d times, want 2", n)
@@ -192,7 +192,7 @@ func TestAdvance_AForeignJobThatOutlastsTheWaitForTheBackendIsHeldAsBusy(t *test
 	r.simulateTime()
 	out := r.runBounded(advancePayload(TrackFast, true, approve573))
 
-	wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, out, "held_firmware_busy/backend_busy")
 	if n := r.dev.count("update"); n != 1 {
 		t.Errorf("the update was requested %d times, want 1: the backend never freed up for the second", n)
 	}
@@ -214,7 +214,7 @@ func TestAdvance_ADroppedRequestWithTheBackendReadyIsStillHeldAsBusy(t *testing.
 		d.progressText = previousRunLog
 	})
 	r.simulateTime()
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve573)), OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve573)), "held_firmware_busy/request_dropped")
 	if n := r.dev.count("update"); n != 2 {
 		t.Errorf("the update was requested %d times, want 2", n)
 	}
@@ -283,7 +283,7 @@ func TestAdvance_AForeignJobHoldingTheLockThroughTheTasksTimeIsHeldInsideIt(t *t
 
 		out := r.runUntil(advancePayload(TrackFast, true, approve575), expires)
 
-		res := wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+		res := wantHeld(t, out, "held_firmware_busy/backend_busy")
 		wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 		if n := r.dev.count("update"); n != 1 {
 			t.Errorf("the update was requested %d times, want 1: no time was left to ask again", n)
@@ -308,7 +308,7 @@ func TestAdvance_AForeignJobHoldingTheLockThroughTheTasksTimeIsHeldInsideIt(t *t
 		start := clock.Now()
 		expires := start.Add(AdvanceTTL)
 
-		wantResult(t, r.runUntil(advancePayload(TrackFast, true, approve575), expires), OutcomeHeld, ReasonHeldFirmwareBusy)
+		wantHeld(t, r.runUntil(advancePayload(TrackFast, true, approve575), expires), "held_firmware_busy/backend_busy")
 		if took := clock.Now().Sub(start); took < DefaultTiming().ReadyWait || !clock.Now().Before(expires) {
 			t.Errorf("the task took %v, want the whole of ReadyWait (%v) and an answer before %v", took, DefaultTiming().ReadyWait, AdvanceTTL)
 		}
@@ -332,7 +332,7 @@ func TestAdvance_AForeignJobHoldingTheLockThroughTheTasksTimeIsHeldInsideIt(t *t
 
 			out := r.runUntil(payload, expires)
 
-			res := wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+			res := wantHeld(t, out, "held_firmware_busy/backend_busy")
 			wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 			if n := r.dev.count("update") + r.dev.count("exec"); n != 0 {
 				t.Errorf("an update was asked for %d times: %v", n, r.dev.Calls())
@@ -350,7 +350,7 @@ func TestAdvance_AForeignJobHoldingTheLockThroughTheTasksTimeIsHeldInsideIt(t *t
 		clock := r.simulateTime(production)
 		expires := clock.Now().Add(advanceWork + time.Second) // by the time of the request the second is long gone
 
-		res := wantResult(t, r.runUntil(advancePayload(TrackFast, true, approve575), expires), OutcomeHeld, ReasonHeldFirmwareBusy)
+		res := wantHeld(t, r.runUntil(advancePayload(TrackFast, true, approve575), expires), "held_firmware_busy/no_time_to_retry")
 		wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 		if n := r.dev.count("update"); n != 1 {
 			t.Errorf("the update was requested %d times, want 1", n)
@@ -551,7 +551,7 @@ func TestAdvance_ABaselineThatFailsToReadOnceIsReadAgainBeforeTheRequest(t *test
 	out := r.eng.Execute(context.Background(), Input{TaskID: "101", Payload: advancePayload(TrackFast, true, approve573), Started: r.now()})
 	r.checkOutcome(advancePayload(TrackFast, true, approve573), out)
 
-	wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, out, "held_firmware_busy/request_dropped")
 	if n := r.dev.count("update"); n != 2 {
 		t.Errorf("the update was requested %d times, want 2: the dropped request is asked again", n)
 	}
@@ -574,7 +574,7 @@ func TestAdvance_ABaselineThatCannotBeReadIsAHoldWithNothingRequested(t *testing
 	out := r.eng.Execute(context.Background(), Input{TaskID: "101", Payload: advancePayload(TrackFast, true, approve573), Started: r.now()})
 	r.checkOutcome(advancePayload(TrackFast, true, approve573), out)
 
-	wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, out, "held_check_failed/progress_log_unreadable")
 	if n := r.dev.count("update"); n != 0 {
 		t.Errorf("the update was requested %d times without a baseline", n)
 	}
@@ -673,7 +673,7 @@ func TestAdvance_ARunBelievedStartedThatWasAnotherJobsEndsAsAHoldWithThePinBack(
 	out := r.eng.Execute(context.Background(), Input{TaskID: "101", Payload: advancePayload(TrackFast, true, approve573), Started: r.now()})
 	r.checkOutcome(advancePayload(TrackFast, true, approve573), out)
 
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	res := wantHeld(t, out, "held_firmware_busy/request_dropped")
 	wantVersions(t, res, "26.7.3_8", "26.7.3_8", "26.7.3", "26.7.3_8")
 	if n := r.dev.count("update"); n != 1 {
 		t.Errorf("the update was requested %d times, want 1", n)
@@ -760,7 +760,7 @@ func TestAdvance_AnotherJobsEndWaitsForTheBackendBeforeThePinGoesBack(t *testing
 	out := r.eng.Execute(context.Background(), Input{TaskID: "101", Payload: advancePayload(TrackFast, true, approve575), Started: r.now()})
 	r.checkOutcome(advancePayload(TrackFast, true, approve575), out)
 
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	res := wantHeld(t, out, "held_firmware_busy/request_dropped")
 	wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 	if r.dev.Flavour() != pinAt573 {
 		t.Errorf("flavour %q: the pin is written back once the backend is free", r.dev.Flavour())
@@ -788,7 +788,7 @@ func TestAdvance_AnotherJobsEndDoesNotWaitForTheBackendPastTheTasksTime(t *testi
 
 	out := r.runUntil(advancePayload(TrackFast, true, approve575), expires)
 
-	wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, out, "held_firmware_busy/request_dropped")
 	if took := clock.Now().Sub(start); took >= DefaultTiming().ReadyWait || !clock.Now().Before(expires) {
 		t.Errorf("the task took %v (expiry in %v): the wait for the backend went past the time the update needs", took, expires.Sub(start))
 	}
@@ -806,7 +806,7 @@ func TestAdvance_AnUpdateRequestThatErrorsWhileAForeignJobHoldsTheLockIsHeldNotF
 		r.simulateTime()
 		out := r.runBounded(advancePayload(TrackFast, true, approve575))
 
-		res := wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+		res := wantHeld(t, out, "held_check_failed/update_request_error")
 		wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 		if n := r.dev.count("update"); n != 1 {
 			t.Errorf("the update was requested %d times, want 1", n)
@@ -824,7 +824,7 @@ func TestAdvance_AnUpdateRequestThatErrorsWhileAForeignJobHoldsTheLockIsHeldNotF
 		r.simulateTime()
 		out := r.runBounded(advancePayload(TrackFast, true, approve575))
 
-		wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+		wantHeld(t, out, "held_check_failed/update_request_error")
 		pinIsLeftAhead(t, r, pinAt573, pinAt575)
 		r.dev.do(func(d *simDevice) { d.foreignLeft = 0 })
 		theRoundPutsThePinBack(t, r, pinAt573)
@@ -840,7 +840,7 @@ func TestAdvance_APackagesOnlyRunTurnedAwayForALockIsHeldAsBusyWithThePinBack(t 
 	r := enrolledRig(t, func(d *simDevice) { d.execLockRefusal = true })
 	out := r.run(advancePayload(TrackFast, false, approve575))
 
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	res := wantHeld(t, out, "held_firmware_busy/request_dropped")
 	wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 	if r.dev.count("exec") != 1 {
 		t.Errorf("calls %v", r.dev.Calls())
@@ -882,7 +882,7 @@ func TestAdvance_APackagesOnlyHoldUnderARunningJobLeavesThePinToTheRound(t *test
 			r := enrolledRig(t, tc.tweak)
 			out := r.run(advancePayload(TrackFast, false, approve575))
 
-			res := wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+			res := wantHeld(t, out, "held_firmware_busy/request_dropped")
 			wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 			if r.dev.Core() != "26.7.3_11" {
 				t.Errorf("the release moved to %s", r.dev.Core())

@@ -27,7 +27,7 @@ func (e *Engine) readDevice(ctx context.Context, o *op) *Outcome {
 	st, err := e.store.Load()
 	if err != nil {
 		e.log.Errorw("Cannot read the firmware track record; touching nothing", "error", err)
-		return e.unreadable(o, "the agent's firmware track record")
+		return e.unreadable(o, "the agent's firmware track record", heldRecordUnreadable)
 	}
 	if st != nil && st.Pending != nil {
 		// An operation of the agent's that did not end left the flavour as it was
@@ -35,7 +35,7 @@ func (e *Engine) readDevice(ctx context.Context, o *op) *Outcome {
 		// back to a state the record describes before this task reads it.
 		e.repairPending(ctx, st)
 		if st, err = e.store.Load(); err != nil {
-			return e.unreadable(o, "the agent's firmware track record")
+			return e.unreadable(o, "the agent's firmware track record", heldRecordUnreadable)
 		}
 	}
 	o.st = st
@@ -49,7 +49,7 @@ func (e *Engine) readDevice(ctx context.Context, o *op) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot read the firmware settings", "error", describeErr(err))
-		return e.unreadable(o, "the firmware settings")
+		return e.unreadable(o, "the firmware settings", heldSettingsUnreadable)
 	}
 	o.settings = settings
 
@@ -59,12 +59,12 @@ func (e *Engine) readDevice(ctx context.Context, o *op) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot read the installed release", "error", describeErr(err))
-		return e.unreadable(o, "the installed release")
+		return e.unreadable(o, "the installed release", heldInstalledReleaseUnreadable)
 	}
 	series, ok := SeriesOf(installed)
 	if !ok {
 		e.log.Warnw("The installed release is not a release name the agent knows", "installed", installed)
-		return e.unreadable(o, "the installed release")
+		return e.unreadable(o, "the installed release", heldInstalledReleaseUnreadable)
 	}
 	o.installed, o.from, o.to = installed, installed, installed
 	o.job.From = installed
@@ -78,11 +78,11 @@ func (e *Engine) readDevice(ctx context.Context, o *op) *Outcome {
 	return nil
 }
 
-func (e *Engine) unreadable(o *op, what string) *Outcome {
+func (e *Engine) unreadable(o *op, what string, h Hold) *Outcome {
 	if o.in.Payload.Action == ActionUnenroll {
 		return e.fail(o, "Could not read %s; the firmware pin was not touched", what)
 	}
-	return e.hold(o, ReasonHeldCheckFailed)
+	return e.hold(o, h)
 }
 
 // enroll pins the device at the release it has installed, so that from now on
@@ -136,7 +136,7 @@ func (e *Engine) enrollIntact(ctx context.Context, o *op) *Outcome {
 func (e *Engine) guardDevice(o *op) *Outcome {
 	if why := settingsProblem(o.settings); why != "" {
 		e.log.Infow("Not touching the firmware pin: "+why, "task_id", o.in.TaskID)
-		return e.hold(o, ReasonHeldUnsupportedEdition)
+		return e.hold(o, heldUnsupportedEdition)
 	}
 	return nil
 }
@@ -153,7 +153,7 @@ func (e *Engine) pinAtInstalled(ctx context.Context, o *op) *Outcome {
 		// A flavour the agent did not write. It is the operator's, and a pin would
 		// overwrite it.
 		e.log.Infow("Not enrolling: the device has a firmware flavour of its own", "flavour", o.settings.Flavour)
-		return e.hold(o, ReasonHeldCustomFlavour)
+		return e.hold(o, heldCustomFlavour)
 	}
 
 	m, err := e.dev.RepoBase(ctx)
@@ -162,12 +162,12 @@ func (e *Engine) pinAtInstalled(ctx context.Context, o *op) *Outcome {
 			return aborted()
 		}
 		e.log.Warnw("Cannot tell which mirror the device uses", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRepositoryUnreadable)
 	}
 	series, _ := SeriesOf(o.installed)
 	if m.Series != series {
 		e.log.Warnw("The mirror's series is not the installed release's", "mirror", m.Series, "installed", o.installed)
-		return e.hold(o, ReasonHeldUnexpectedPlan)
+		return e.hold(o, heldMirrorSeriesMismatch)
 	}
 
 	e.jitterOnce(ctx, o)
@@ -175,13 +175,13 @@ func (e *Engine) pinAtInstalled(ctx context.Context, o *op) *Outcome {
 	switch probe {
 	case ProbeMissing:
 		e.log.Infow("Not enrolling: the release folder is not on the device's mirror", "installed", o.installed)
-		return e.hold(o, ReasonHeldReleaseFolderMissing)
+		return e.hold(o, heldFolderMissing)
 	case ProbeUnreachable:
 		if ctx.Err() != nil {
 			return aborted()
 		}
 		e.log.Warnw("Not enrolling: the mirror could not be asked", "installed", o.installed)
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldMirrorUnreachable)
 	}
 	pin := Flavour(series, dir)
 
@@ -189,7 +189,7 @@ func (e *Engine) pinAtInstalled(ctx context.Context, o *op) *Outcome {
 		if ctx.Err() != nil {
 			return aborted()
 		}
-		return e.hold(o, ReasonHeldFirmwareBusy)
+		return e.hold(o, heldBackendBusy)
 	}
 
 	// The record goes first: whoever finds the device after a crash knows which
@@ -201,31 +201,31 @@ func (e *Engine) pinAtInstalled(ctx context.Context, o *op) *Outcome {
 		}
 	}); err != nil {
 		e.log.Errorw("Cannot save the firmware track record; not pinning", "error", err)
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRecordWriteFailed)
 	}
 	o.job.Phase, o.job.PrevFlavour, o.job.NewFlavour = PhaseMoved, o.settings.Flavour, pin
 	o.saveJob()
 
-	rollback := func(reason string) *Outcome {
+	rollback := func(h Hold) *Outcome {
 		e.rollbackEnroll(ctx, o, pin)
 		if ctx.Err() != nil {
 			return aborted()
 		}
-		return e.hold(o, reason)
+		return e.hold(o, h)
 	}
 
 	if err := e.writeFlavour(ctx, pin, "enroll"); err != nil {
 		e.log.Warnw("Cannot write the firmware flavour", "error", describeErr(err))
-		return rollback(ReasonHeldCheckFailed)
+		return rollback(heldFlavourWriteFailed)
 	}
 	status, err := e.forcedCheck(ctx)
 	if err != nil {
 		e.log.Warnw("The firmware check after the pin failed", "error", describeErr(err))
-		return rollback(ReasonHeldCheckFailed)
+		return rollback(heldFirmwareCheckFailed)
 	}
 	if err := usable(status); err != nil {
 		e.log.Warnw("The firmware check after the pin is unusable", "error", describeErr(err))
-		return rollback(ReasonHeldCheckFailed)
+		return rollback(heldFirmwareCheckUnusable)
 	}
 	plan := NewPlan(status)
 	o.reinstalls = plan.ReinstallEntries()
@@ -238,7 +238,7 @@ func (e *Engine) pinAtInstalled(ctx context.Context, o *op) *Outcome {
 	}
 	if h := plan.forEnroll(o.installed); h != nil {
 		e.log.Infow("Not enrolling: "+h.Why, "reason", h.Reason)
-		return rollback(h.Reason)
+		return rollback(h.Hold)
 	}
 
 	if _, err := e.store.Update(func(st *State) {
@@ -253,7 +253,7 @@ func (e *Engine) pinAtInstalled(ctx context.Context, o *op) *Outcome {
 		st.Pending, st.Released = nil, nil
 	}); err != nil {
 		e.log.Errorw("Cannot save the firmware track record after pinning", "error", err)
-		return rollback(ReasonHeldCheckFailed)
+		return rollback(heldRecordWriteFailed)
 	}
 	o.pinned = o.installed
 	return nil

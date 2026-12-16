@@ -108,7 +108,7 @@ func TestAnAPIThatNeverComesUpIsMetAsEverAfterTheWait(t *testing.T) {
 			before, start := r.dev.reads(), clock.Now()
 			out := r.run(tc.payload)
 			if tc.held {
-				wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+				wantHeld(t, out, "held_check_failed/settings_unreadable")
 			} else if out.Failure == "" {
 				t.Errorf("want a failure, got %+v", out)
 			}
@@ -141,7 +141,7 @@ func TestTheWaitForTheAPIStaysInsideTheTasksTime(t *testing.T) {
 			r.dev.do(func(d *simDevice) { d.settingsFailures = 3 })
 			before := r.dev.reads()
 			out := r.runUntil(tc.payload, clock.Now().Add(tc.left))
-			wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+			wantHeld(t, out, "held_check_failed/settings_unreadable")
 			if n := r.dev.reads() - before; n != 1 {
 				t.Errorf("the settings were read %d times, want 1", n)
 			}

@@ -1,6 +1,9 @@
 package track
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // The pin is OPNsense's own firmware flavour setting (system.firmware.flavour)
 // set to `<series>/MINT/<dir>/latest`: the directory of one release on the
@@ -31,19 +34,23 @@ func ParseFlavour(flavour string) (series, dir string, ok bool) {
 }
 
 // DirCovers reports whether the MINT directory dir holds the installed release:
-// the directory of a release takes its hotfix revisions in place (26.7.3 holds
-// 26.7.3_11), so it covers the release with any hotfix; a hotfix directory that
-// exists after a series' final release (24.7.12_3) covers that revision only.
+// the directory of a release takes its patch releases and hotfix revisions in
+// place (26.7.3 holds 26.7.3_11, 26.7.11 holds 26.7.11p1 and 26.7.11p1_3), so it
+// covers the release with any of them; a hotfix directory that exists after a
+// series' final release (24.7.12_3) covers that revision only.
 func DirCovers(dir, installed string) bool {
-	return dir == installed || dir == StripHotfix(installed)
+	return dir == installed || dir == releaseOf(installed)
 }
 
 // DirCandidates are the directories that can hold the installed release, most
 // specific first: its own name (a hotfix directory after a final release), then
-// the release it is a revision of.
+// the release it is a revision of. A patch release has no directory of its own:
+// only its release's is a candidate, and a name carrying a patch release is
+// never probed.
 func DirCandidates(installed string) []string {
-	if base := StripHotfix(installed); base != installed {
-		return []string{installed, base}
+	base := releaseOf(installed)
+	if base == installed || strings.IndexByte(installed, 'p') >= 0 {
+		return []string{base}
 	}
-	return []string{installed}
+	return []string{installed, base}
 }

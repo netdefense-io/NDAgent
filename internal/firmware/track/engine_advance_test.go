@@ -161,12 +161,12 @@ func TestAdvance_APlanThatDoesNotLandOnTheTargetIsHeldWithThePinWhereItWas(t *te
 		reason  string
 		outcome string
 	}{
-		"a downgrade": {func(d *simDevice) { d.extraDowngrade = true }, ReasonHeldDowngradeRisk, OutcomeHeld},
+		"a downgrade": {func(d *simDevice) { d.extraDowngrade = true }, "held_downgrade_risk", OutcomeHeld},
 		"a release beyond the target": {func(d *simDevice) {
 			d.folders["26.7.5"] = simCatalog{core: "26.7.6", update: "26.7.6"}
-		}, ReasonHeldUnexpectedPlan, OutcomeHeld},
-		"base and kernel at different releases": {func(d *simDevice) { d.kernelSkew = "26.7.9" }, ReasonHeldUnexpectedPlan, OutcomeHeld},
-		"a check that cannot use the mirror":    {func(d *simDevice) { d.checkFailsAs = "repository" }, ReasonHeldCheckFailed, OutcomeHeld},
+		}, "held_unexpected_plan/release_beyond_target", OutcomeHeld},
+		"base and kernel at different releases": {func(d *simDevice) { d.kernelSkew = "26.7.9" }, "held_unexpected_plan/sets_inconsistent", OutcomeHeld},
+		"a check that cannot use the mirror":    {func(d *simDevice) { d.checkFailsAs = "repository" }, "held_check_failed/firmware_check_unusable", OutcomeHeld},
 		"a mirror that offers less than the target": {func(d *simDevice) {
 			d.folders["26.7.5"] = simCatalog{core: "26.7.4_1", update: "26.7.4"}
 		}, ReasonTargetNotYetOffered, OutcomeNoop},
@@ -176,7 +176,7 @@ func TestAdvance_APlanThatDoesNotLandOnTheTargetIsHeldWithThePinWhereItWas(t *te
 			r := enrolledRig(t)
 			r.dev.do(tc.tweak)
 			out := r.run(advancePayload(TrackFast, true, approve575))
-			res := wantResult(t, out, tc.outcome, tc.reason)
+			res := wantOutcome(t, out, tc.outcome, tc.reason)
 			wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 
 			if got := r.dev.writes(); !equal(got, []string{"26.7/MINT/26.7.5/latest", "26.7/MINT/26.7.3/latest"}) {
@@ -219,7 +219,7 @@ func TestAdvance_AFolderTheMirrorLacksIsNotYetOffered(t *testing.T) {
 func TestAdvance_AMirrorThatCannotBeAskedIsAHold(t *testing.T) {
 	r := enrolledRig(t)
 	r.dev.do(func(d *simDevice) { d.probeErr = map[string]bool{"26.7.5": true} })
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_check_failed/mirror_unreachable")
 	if len(r.dev.writes()) != 0 {
 		t.Errorf("writes %v", r.dev.writes())
 	}
@@ -228,7 +228,7 @@ func TestAdvance_AMirrorThatCannotBeAskedIsAHold(t *testing.T) {
 func TestAdvance_AnUpdateOpnsenseDoesNotStartIsHeldAsBusyAndThePinComesBack(t *testing.T) {
 	r := enrolledRig(t, func(d *simDevice) { d.updateDropped = true })
 	out := r.run(advancePayload(TrackFast, true, approve575))
-	wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, out, "held_firmware_busy/request_dropped")
 	if r.dev.count("update") != 2 {
 		t.Errorf("the request is made twice: %v", r.dev.Calls())
 	}
@@ -242,7 +242,7 @@ func TestAdvance_AnUpdateOpnsenseDoesNotStartIsHeldAsBusyAndThePinComesBack(t *t
 
 func TestAdvance_AnUpdateRefusedByOpnsenseIsHeldAndThePinComesBack(t *testing.T) {
 	r := enrolledRig(t, func(d *simDevice) { d.updateAnswer = "failure" })
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_check_failed/update_request_refused")
 	if r.dev.Flavour() != "26.7/MINT/26.7.3/latest" {
 		t.Errorf("flavour %q", r.dev.Flavour())
 	}
@@ -285,7 +285,7 @@ func TestAdvance_APackagesOnlyRunThatExitsNonZeroIsFailed(t *testing.T) {
 func TestAdvance_ABusyBackendHoldsBeforeAnythingIsWritten(t *testing.T) {
 	r := enrolledRig(t)
 	r.dev.do(func(d *simDevice) { d.alwaysBusy = true })
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_firmware_busy/backend_busy")
 	if len(r.dev.writes()) != 0 {
 		t.Errorf("writes %v", r.dev.writes())
 	}
@@ -396,7 +396,7 @@ func TestAdvance_APinnedFolderThatVanishesHoldsOnceThenReleases(t *testing.T) {
 	clock := r.onClock()
 	r.dev.do(func(d *simDevice) { delete(d.folders, "26.7.3") })
 
-	res := wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+	res := wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/folder_missing")
 	wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 	if st := r.state(); st.FolderMisses != 1 || !st.Pinned {
 		t.Fatalf("record %+v", st)
@@ -408,7 +408,7 @@ func TestAdvance_APinnedFolderThatVanishesHoldsOnceThenReleases(t *testing.T) {
 	// An answer of the mirror a few minutes after the first is the same observation:
 	// it holds again and counts for nothing.
 	clock.Advance(folderMissSpacing - time.Minute)
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/folder_missing")
 	if st := r.state(); st.FolderMisses != 1 || !st.Pinned || r.dev.Flavour() == "" {
 		t.Fatalf("a miss too close to the first released the device: record %+v, flavour %q", st, r.dev.Flavour())
 	}
@@ -434,7 +434,7 @@ func TestAdvance_APinnedFolderThatVanishesHoldsOnceThenReleases(t *testing.T) {
 func TestAdvance_AFolderThatComesBackResetsTheCount(t *testing.T) {
 	r := enrolledRig(t)
 	r.dev.do(func(d *simDevice) { delete(d.folders, "26.7.3") })
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/folder_missing")
 
 	r.dev.do(func(d *simDevice) {
 		d.folders["26.7.3"] = simCatalog{core: "26.7.3_11", update: "26.7.3", pkgs: map[string]string{"curl": "8.21.0", "pkg": "2.3.1_1"}}
@@ -446,7 +446,7 @@ func TestAdvance_AFolderThatComesBackResetsTheCount(t *testing.T) {
 
 	r.dev.do(func(d *simDevice) { delete(d.folders, "26.7.3") })
 	r.eng.forgetProbes()
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing) // a first miss again, not a release
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/folder_missing") // a first miss again, not a release
 }
 
 // A 404 is not remembered: two misses are two answers of the mirror, never one
@@ -456,7 +456,7 @@ func TestAdvance_AMissingFolderIsAskedAboutEveryTime(t *testing.T) {
 	clock := r.onClock()
 	r.dev.do(func(d *simDevice) { delete(d.folders, "26.7.3") })
 	for i := 0; i < 2; i++ {
-		wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+		wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/folder_missing")
 		clock.Advance(time.Minute) // far less than the probe cache lives
 	}
 	pinned := 0
@@ -476,11 +476,11 @@ func TestAdvance_AReleaseWhoseRecordCannotBeClearedIsNotReported(t *testing.T) {
 	r := enrolledRig(t)
 	clock := r.onClock()
 	r.dev.do(func(d *simDevice) { delete(d.folders, "26.7.3") })
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/folder_missing")
 
 	clock.Advance(folderMissSpacing + time.Minute)
 	r.store.remove = func(string) error { return errSim }
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/release_not_completed")
 	if st := r.state(); st == nil || !st.Pinned {
 		t.Fatalf("record %+v: the record still says the agent holds a pin, and the answer said so too", st)
 	}
@@ -501,7 +501,7 @@ func TestAdvance_AReleaseThatCannotRestoreTheSettingStaysPinned(t *testing.T) {
 	r.run(advancePayload(TrackFast, true, approve575))
 	r.dev.do(func(d *simDevice) { d.setErr = errSim })
 	clock.Advance(folderMissSpacing + time.Minute)
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/release_not_completed")
 	if r.dev.count("set") == 0 {
 		t.Fatal("the release was not even attempted")
 	}
@@ -614,7 +614,7 @@ func TestAdvance_APinThatCannotBeWrittenAgainBecauseItsFolderIsGoneCountsAsAMiss
 		d.flavour = ""
 		delete(d.folders, "26.7.3")
 	})
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldReleaseFolderMissing)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_release_folder_missing/folder_missing")
 	if st := r.state(); st.FolderMisses != 1 {
 		t.Errorf("record %+v", st)
 	}
@@ -738,7 +738,7 @@ func TestAdvance_AnUnenrollFinishedByTheReconcileLeavesNothingToAdvanceFrom(t *t
 
 	out := r.run(advancePayload(TrackFast, true, approve575))
 
-	wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, out, "held_check_failed/record_missing")
 	if n := panics(logs); n != 0 {
 		t.Fatalf("the engine panicked %d times", n)
 	}
@@ -777,7 +777,7 @@ func TestEngine_APanicIsContainedAndAnswered(t *testing.T) {
 	r.dev.do(func(d *simDevice) { d.panicSettings = true })
 
 	out := r.run(advancePayload(TrackFast, true, approve575))
-	wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, out, "held_check_failed/internal_error")
 	if out := r.eng.Execute(context.Background(), Input{TaskID: "102", Payload: unenrollPayload(TrackFast)}); out.Failure == "" {
 		t.Errorf("an unenroll that hit a bug is failed, so the control plane asks again: %+v", out)
 	}
@@ -825,7 +825,7 @@ func TestAdvance_AnUpdateWhoseRequestErroredButStartedIsWatchedToItsEnd(t *testi
 // And one that errored and started nothing is a hold with the pin back.
 func TestAdvance_AnUpdateWhoseRequestErroredAndStartedNothingIsHeldWithThePinBack(t *testing.T) {
 	r := enrolledRig(t, func(d *simDevice) { d.updateErr = errSim })
-	wantResult(t, r.run(advancePayload(TrackFast, true, approve575)), OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, r.run(advancePayload(TrackFast, true, approve575)), "held_check_failed/update_request_error")
 	if r.dev.Flavour() != "26.7/MINT/26.7.3/latest" {
 		t.Errorf("flavour %q", r.dev.Flavour())
 	}

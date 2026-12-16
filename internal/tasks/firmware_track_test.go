@@ -192,7 +192,8 @@ func TestHandleFirmwareTrack_WithoutAnEngineAnEnrollIsHeldAndAnUnenrollFails(t *
 	if f := track.ValidateResult(got.result.Message, &track.Expect{Action: "enroll", Track: "regular", Approved: map[string]string{}}); f != nil {
 		t.Fatalf("result %s refused: %v", got.result.Message, f)
 	}
-	if !strings.Contains(got.result.Message, `"outcome":"held"`) || !strings.Contains(got.result.Message, `"reason":"held_check_failed"`) {
+	if !strings.Contains(got.result.Message, `"outcome":"held"`) || !strings.Contains(got.result.Message, `"reason":"held_check_failed"`) ||
+		!strings.Contains(got.result.Message, `"check":"api_not_configured"`) {
 		t.Errorf("result %s", got.result.Message)
 	}
 
@@ -418,11 +419,12 @@ func TestHandleFirmwareTrack_ATaskWhoseTimeRanOutWaitingIsHeldAsBusy(t *testing.
 		t.Fatal(err)
 	}
 	defer release()
-	if err := h.dispatch(context.Background(), "61", map[string]interface{}{"action": "enroll", "track": "fast"}, time.Now().Add(30*time.Millisecond)); err != nil {
+	if err := h.dispatch(context.Background(), "61", map[string]interface{}{"action": "enroll", "track": "fast"}, time.Now().Add(2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	got := h.onlyAnswer()
-	if !got.result.Success || !strings.Contains(got.result.Message, `"reason":"held_firmware_busy"`) {
+	if !got.result.Success || !strings.Contains(got.result.Message, `"reason":"held_firmware_busy"`) ||
+		!strings.Contains(got.result.Message, `"check":"other_task_running"`) {
 		t.Fatalf("answer %+v", got.result)
 	}
 }
@@ -569,5 +571,17 @@ func TestHandleFirmwareTrack_PersistsTheJobDurably(t *testing.T) {
 	})
 	if !durable {
 		t.Error("persistJob does not write through SetTaskMetaDurable")
+	}
+}
+
+func TestHandleFirmwareTrack_ATaskThatArrivesWithNoTimeLeftSaysSo(t *testing.T) {
+	h := newTrackHarness(t, true)
+	if err := h.dispatch(context.Background(), "62", map[string]interface{}{"action": "enroll", "track": "fast"}, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := h.onlyAnswer()
+	if !got.result.Success || !strings.Contains(got.result.Message, `"reason":"held_firmware_busy"`) ||
+		!strings.Contains(got.result.Message, `"check":"no_time_left"`) {
+		t.Fatalf("answer %+v", got.result)
 	}
 }

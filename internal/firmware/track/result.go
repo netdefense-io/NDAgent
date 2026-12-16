@@ -41,6 +41,10 @@ type Result struct {
 	// revision.go); "" is omitted. Only an advance whose dispatch carried
 	// revisions reports one.
 	Revision string
+
+	// Check is the label of the check that led to a hold, for a reason that
+	// takes labels (check.go); "" is omitted.
+	Check string
 }
 
 type wireResult struct {
@@ -57,6 +61,7 @@ type wireResult struct {
 	Kind             string   `json:"kind,omitempty"`
 	Notes            []string `json:"notes,omitempty"`
 	Revision         string   `json:"revision,omitempty"`
+	Check            string   `json:"check,omitempty"`
 }
 
 // Message is the result as the compact JSON text a task carries. The agent
@@ -114,7 +119,7 @@ func ValidateResult(text string, expect *Expect) *Fault {
 
 	required := []string{"action", "track", "outcome", "reason", "drift", "reinstall_entries"}
 	versionKeys := []string{"from_version", "to_version", "target_version", "pinned_version"}
-	optionalKeys := []string{"kind", "notes", "revision"}
+	optionalKeys := []string{"kind", "notes", "revision", "check"}
 	for key := range obj {
 		if !contains(required, key) && !contains(versionKeys, key) && !contains(optionalKeys, key) {
 			return fault("unknown_key", "unknown key %q", key)
@@ -165,8 +170,14 @@ func ValidateResult(text string, expect *Expect) *Fault {
 		if !ok {
 			continue
 		}
+		// from_version and to_version are the installed release as read, which may
+		// be a patch release; target_version and pinned_version name a directory.
+		valid := ValidVersion
+		if key == "from_version" || key == "to_version" {
+			valid = ValidInstalledVersion
+		}
 		var v string
-		if err := json.Unmarshal(raw, &v); err != nil || !ValidVersion(v) {
+		if err := json.Unmarshal(raw, &v); err != nil || !valid(v) {
 			return fault("bad_version", "%q must be a release name, or omitted", key)
 		}
 		versions[key] = v
@@ -222,6 +233,15 @@ func ValidateResult(text string, expect *Expect) *Fault {
 			return fault("reason_not_dispatched", "held_revision_mismatch answers an advance dispatched with revisions")
 		case !hasRevision:
 			return fault("revision_missing", "held_revision_mismatch names the revision it saw")
+		}
+	}
+	if raw, ok := obj["check"]; ok {
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil || !ValidCheck(v) {
+			return fault("bad_check", "check must be a label of the closed set, or omitted")
+		}
+		if !checkFits(values["reason"], v) {
+			return fault("check_reason_mismatch", "check %q does not go with reason %q", v, values["reason"])
 		}
 	}
 	if expect != nil {

@@ -18,6 +18,8 @@ func TestParseProductRelease(t *testing.T) {
 		{in: "26.1_3", wantMajor: 26, wantMinor: 1, wantPatch: 0},
 		{in: "25.7.9_1", wantMajor: 25, wantMinor: 7, wantPatch: 9},
 		{in: "25.7.11_9", wantMajor: 25, wantMinor: 7, wantPatch: 11},
+		{in: "26.7.11p1", wantMajor: 26, wantMinor: 7, wantPatch: 11}, // an OPNsense patch release
+		{in: "26.7.11p1_3", wantMajor: 26, wantMinor: 7, wantPatch: 11},
 		{in: "25.7_1", wantMajor: 25, wantMinor: 7, wantPatch: 0},
 		{in: "26.7.5", wantMajor: 26, wantMinor: 7, wantPatch: 5},
 		{in: " 26.1.9 ", wantMajor: 26, wantMinor: 1, wantPatch: 9},

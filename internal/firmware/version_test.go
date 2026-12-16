@@ -76,3 +76,17 @@ func TestAtLeast(t *testing.T) {
 		}
 	}
 }
+
+// OPNsense patch releases (26.7.11p1) sort as pkg sorts them: after every hotfix
+// revision of their release and before the next release.
+func TestCompareVersionsOrdersPatchReleases(t *testing.T) {
+	ascending := []string{"26.7.11", "26.7.11_9", "26.7.11p1", "26.7.11p1_2", "26.7.11p2", "26.7.12"}
+	for i := 1; i < len(ascending); i++ {
+		if c := CompareVersions(ascending[i-1], ascending[i]); c != -1 {
+			t.Errorf("CompareVersions(%q, %q) = %d, want -1", ascending[i-1], ascending[i], c)
+		}
+		if c := CompareVersions(ascending[i], ascending[i-1]); c != 1 {
+			t.Errorf("CompareVersions(%q, %q) = %d, want 1", ascending[i], ascending[i-1], c)
+		}
+	}
+}

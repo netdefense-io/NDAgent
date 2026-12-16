@@ -126,6 +126,7 @@ func (r *rig) checkOutcome(p Payload, out *Outcome) {
 		if f := ValidateResult(out.Message, &Expect{Action: p.Action, Track: p.Track, Approved: p.Approved, Major: p.Major, Revisions: p.Revisions}); f != nil {
 			r.t.Fatalf("the result %s is refused by the contract: %v", out.Message, f)
 		}
+		noteCheck(r.t, out.Result)
 	case out.Failure != "":
 		if strings.HasPrefix(strings.TrimSpace(out.Failure), "{") {
 			r.t.Fatalf("a failure's message is plain text, not JSON: %q", out.Failure)
@@ -156,7 +157,26 @@ func wantResult(t *testing.T, out *Outcome, outcome, reason string) *Result {
 	if out.Result.Outcome != outcome || out.Result.Reason != reason {
 		t.Fatalf("want %s/%s, got %s/%s (%s)", outcome, reason, out.Result.Outcome, out.Result.Reason, out.Message)
 	}
+	noteCheck(t, out.Result)
 	return out.Result
+}
+
+// wantHeld asserts a held outcome whose reason, and label when the reason takes
+// one, is held: "<reason>/<check>", or the reason alone.
+func wantHeld(t *testing.T, out *Outcome, held string) *Result {
+	t.Helper()
+	return wantOutcome(t, out, OutcomeHeld, held)
+}
+
+// wantOutcome is wantResult with the reason written as wantHeld takes it.
+func wantOutcome(t *testing.T, out *Outcome, outcome, held string) *Result {
+	t.Helper()
+	reason, check, _ := strings.Cut(held, "/")
+	res := wantResult(t, out, outcome, reason)
+	if res.Check != check {
+		t.Fatalf("check %q, want %q (%s)", res.Check, check, out.Message)
+	}
+	return res
 }
 
 func wantVersions(t *testing.T, r *Result, from, to, target, pinned string) {

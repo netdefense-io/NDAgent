@@ -84,10 +84,12 @@ func assessPin(st *State, flavour, repoPath, installed string) pinAssessment {
 }
 
 var (
-	errFolderMissing = errors.New("the release folder is not on the device's mirror")
-	errUnreachable   = errors.New("the mirror could not be asked")
-	errNotReadable   = errors.New("the device cannot be read")
-	errEdition       = errors.New("the device has a subscription or a release type of its own")
+	errFolderMissing        = errors.New("the release folder is not on the device's mirror")
+	errUnreachable          = errors.New("the mirror could not be asked")
+	errReleaseUnknown       = errors.New("the installed release is not a release name the agent knows")
+	errRepositoryUnreadable = errors.New("the repository file cannot be read")
+	errRecordWrite          = errors.New("the firmware track record cannot be saved")
+	errEdition              = errors.New("the device has a subscription or a release type of its own")
 )
 
 // repin writes the pin again at the installed release: the directory is found on
@@ -110,12 +112,12 @@ func (e *Engine) repin(ctx context.Context, st *State, settings opnapi.FirmwareS
 	}
 	series, ok := SeriesOf(installed)
 	if !ok {
-		return errNotReadable
+		return errReleaseUnknown
 	}
 	m, err := e.dev.RepoBase(ctx)
 	if err != nil {
 		e.log.Warnw("Cannot tell which mirror the device uses", "error", describeErr(err))
-		return errNotReadable
+		return errRepositoryUnreadable
 	}
 	// Only the mirror and the ABI come from the repository file. Its path after the
 	// ABI is the pin being replaced, series included: after a major upgrade made
@@ -141,7 +143,7 @@ func (e *Engine) repin(ctx context.Context, st *State, settings opnapi.FirmwareS
 		if _, err := e.store.Update(func(s *State) {
 			s.Pending = &Pending{Op: "repin", TaskID: taskID, FromFlavour: settings.Flavour, ToFlavour: pin, StartedAt: e.now().Unix()}
 		}); err != nil {
-			return fmt.Errorf("save the firmware track record: %w", err)
+			return fmt.Errorf("%w: %w", errRecordWrite, err)
 		}
 		if err := e.writeFlavour(ctx, pin, "reconcile: "+reconcileWhy(st, settings.Flavour, e.repoPath(ctx), installed)); err != nil {
 			return err
@@ -165,7 +167,10 @@ func (e *Engine) repin(ctx context.Context, st *State, settings opnapi.FirmwareS
 		s.PinnedFlavour, s.PinnedVersion = pin, installed
 		s.Pending = nil
 	})
-	return err
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRecordWrite, err)
+	}
+	return nil
 }
 
 func reconcileWhy(st *State, flavour, repoPath, installed string) string {
@@ -197,14 +202,14 @@ func (e *Engine) reconcileOp(ctx context.Context, o *op) *Outcome {
 	if st == nil || !st.Pinned {
 		// Both callers hold a pinned record, so it went away while an operation that
 		// did not end was being finished (an unenroll, which forgets the pin).
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRecordMissing)
 	}
 	if st.Pending != nil {
 		// An update that was requested and has not been settled: the device is
 		// mid-run, with the pin ahead of the installed release on purpose, and the
 		// row of that task decides how it ended. Nothing is touched meanwhile.
 		e.log.Infow("An earlier update has not been settled; holding", "pending_task", st.Pending.TaskID)
-		return e.hold(o, ReasonHeldFirmwareBusy)
+		return e.hold(o, heldEarlierUpdatePending)
 	}
 	if st.DriftPending {
 		o.drift = true
@@ -217,7 +222,7 @@ func (e *Engine) reconcileOp(ctx context.Context, o *op) *Outcome {
 		// as having reached the series: the answer is a hold, which is no evidence and
 		// clears no failure, until someone completes the upgrade. An enroll is the
 		// control plane starting over (enrollIntact forgets the note) and is not held.
-		return e.hold(o, ReasonHeldUnexpectedPlan)
+		return e.hold(o, heldUpgradeIncomplete)
 	}
 	a := assessPin(st, o.settings.Flavour, e.repoPath(ctx), o.installed)
 	if a.kind == pinFine {
@@ -236,7 +241,7 @@ func (e *Engine) reconcileOp(ctx context.Context, o *op) *Outcome {
 		return out
 	}
 	if o.st == nil {
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldRecordMissing)
 	}
 	o.pinned = o.st.PinnedVersion
 	o.repinned = true
@@ -249,7 +254,7 @@ func (e *Engine) reconcileOp(ctx context.Context, o *op) *Outcome {
 func (e *Engine) reread(ctx context.Context, o *op) *Outcome {
 	st, err := e.store.Load()
 	if err != nil {
-		return e.unreadable(o, "the agent's firmware track record")
+		return e.unreadable(o, "the agent's firmware track record", heldRecordUnreadable)
 	}
 	o.st = st
 	settings, err := e.dev.Settings(ctx)
@@ -257,7 +262,7 @@ func (e *Engine) reread(ctx context.Context, o *op) *Outcome {
 		if ctx.Err() != nil {
 			return aborted()
 		}
-		return e.unreadable(o, "the firmware settings")
+		return e.unreadable(o, "the firmware settings", heldSettingsUnreadable)
 	}
 	o.settings = settings
 	return nil
@@ -272,12 +277,22 @@ func (e *Engine) repinFailed(ctx context.Context, o *op, err error) *Outcome {
 	case errors.Is(err, errFolderMissing):
 		return e.missFolder(ctx, o)
 	case errors.Is(err, errEdition):
-		return e.hold(o, ReasonHeldUnsupportedEdition)
+		return e.hold(o, heldUnsupportedEdition)
 	case errors.Is(err, errBackendBusy):
-		return e.hold(o, ReasonHeldFirmwareBusy)
+		return e.hold(o, heldBackendBusy)
+	case errors.Is(err, errUnreachable):
+		return e.hold(o, heldMirrorUnreachable)
+	case errors.Is(err, errRepositoryUnreadable):
+		return e.hold(o, heldRepositoryUnreadable)
+	case errors.Is(err, errReleaseUnknown):
+		return e.hold(o, heldInstalledReleaseUnreadable)
+	case errors.Is(err, errRecordWrite):
+		e.log.Warnw("Cannot save the firmware track record while writing the pin again", "error", err)
+		return e.hold(o, heldRecordWriteFailed)
 	default:
+		// Every other error repin returns is writeFlavour's.
 		e.log.Warnw("Cannot write the firmware pin again", "error", describeErr(err))
-		return e.hold(o, ReasonHeldCheckFailed)
+		return e.hold(o, heldFlavourWriteFailed)
 	}
 }
 
@@ -295,13 +310,13 @@ var folderMissSpacing = 10 * time.Minute
 func (e *Engine) missFolder(ctx context.Context, o *op) *Outcome {
 	st := o.st
 	if st == nil {
-		return e.hold(o, ReasonHeldReleaseFolderMissing)
+		return e.hold(o, heldFolderMissing)
 	}
 	now := e.now()
 	if st.FolderMisses >= 1 && now.Sub(time.Unix(st.FolderMissAt, 0)) < folderMissSpacing {
 		e.log.Warnw("The pinned release folder is still not on the device's mirror; the first miss is too recent to count as a second",
 			"first_miss", time.Unix(st.FolderMissAt, 0).UTC())
-		return e.hold(o, ReasonHeldReleaseFolderMissing)
+		return e.hold(o, heldFolderMissing)
 	}
 	misses := st.FolderMisses + 1
 	if misses < 2 {
@@ -309,7 +324,7 @@ func (e *Engine) missFolder(ctx context.Context, o *op) *Outcome {
 			e.log.Warnw("Cannot save the miss count", "error", err)
 		}
 		e.log.Warnw("The pinned release folder is not on the device's mirror (first miss); the pin stays")
-		return e.hold(o, ReasonHeldReleaseFolderMissing)
+		return e.hold(o, heldFolderMissing)
 	}
 	e.log.Warnw("The pinned release folder is still not on the device's mirror (second miss); releasing the device")
 	return e.releaseDevice(ctx, o)
@@ -331,11 +346,11 @@ func (e *Engine) releaseDevice(ctx context.Context, o *op) *Outcome {
 		e.log.Warnw("The firmware flavour was changed outside NetDefense; leaving it", "flavour", foreign.current)
 	default:
 		e.log.Errorw("Cannot restore the firmware flavour; the device stays pinned", "error", describeErr(err))
-		return e.hold(o, ReasonHeldReleaseFolderMissing)
+		return e.hold(o, heldReleaseNotCompleted)
 	}
 	if _, err := e.store.Update(func(s *State) { *s = State{} }); err != nil {
 		e.log.Errorw("Cannot clear the firmware track record; not reporting the device released", "error", err)
-		return e.hold(o, ReasonHeldReleaseFolderMissing)
+		return e.hold(o, heldReleaseNotCompleted)
 	}
 	o.pinned = ""
 	return e.result(o, OutcomeReleased, ReasonReleaseFolderUnavailable)

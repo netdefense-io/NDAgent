@@ -15,9 +15,9 @@ import (
 func stage0Aborts(d *simDevice) { d.hop.stage0 = "abort" }
 
 // hopWants runs the step of a window and asserts the hold it ends with.
-func (r *rig) hopWants(t *testing.T, reason string, notes ...string) {
+func (r *rig) hopWants(t *testing.T, held string, notes ...string) {
 	t.Helper()
-	res := wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, reason)
+	res := wantHeld(t, r.run(hopPayload(approveFinalHotfix)), held)
 	wantHop(t, res, notes...)
 }
 
@@ -37,7 +37,7 @@ func TestMajor_TwoAbortedAttemptsBackTheThirdOffWithoutTouchingTheBox(t *testing
 	r := hopRig(t, stage0Aborts)
 	r.simulateTime()
 
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if st := r.state(); r.streak() != 1 || st.HopAborts.Series != "26.7" || st.Pending != nil || st.Landing != nil {
 		t.Fatalf("record %+v, aborts %+v: the first abort counts one", st, st.HopAborts)
 	}
@@ -45,7 +45,7 @@ func TestMajor_TwoAbortedAttemptsBackTheThirdOffWithoutTouchingTheBox(t *testing
 		t.Fatalf("%d cleanups: the cache is emptied once, after the logs were read", n)
 	}
 
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if r.streak() != 2 {
 		t.Fatalf("streak %d, want 2", r.streak())
 	}
@@ -57,7 +57,7 @@ func TestMajor_TwoAbortedAttemptsBackTheThirdOffWithoutTouchingTheBox(t *testing
 	})
 
 	mark := len(r.dev.Calls())
-	r.hopWants(t, ReasonHeldUpgradeAborted)
+	r.hopWants(t, "held_upgrade_aborted/backed_off")
 	for _, c := range r.dev.Calls()[mark:] {
 		for _, prefix := range touchesTheBox {
 			if strings.HasPrefix(c, prefix) {
@@ -76,17 +76,17 @@ func TestMajor_TwoAbortedAttemptsBackTheThirdOffWithoutTouchingTheBox(t *testing
 func TestMajor_TheBackOffEndsAfterSevenDays(t *testing.T) {
 	r := hopRig(t, stage0Aborts)
 	clock := r.simulateTime()
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 
 	clock.Advance(hopBackoff - time.Hour)
-	r.hopWants(t, ReasonHeldUpgradeAborted)
+	r.hopWants(t, "held_upgrade_aborted/backed_off")
 	if r.dev.posts() != 2 {
 		t.Fatalf("%d requests: still inside the seven days", r.dev.posts())
 	}
 
 	clock.Advance(2 * time.Hour)
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if r.dev.posts() != 3 {
 		t.Fatalf("%d requests: after the seven days the next window tries again", r.dev.posts())
 	}
@@ -94,7 +94,7 @@ func TestMajor_TheBackOffEndsAfterSevenDays(t *testing.T) {
 		t.Errorf("streak %d: the new abort counts", r.streak())
 	}
 
-	r.hopWants(t, ReasonHeldUpgradeAborted)
+	r.hopWants(t, "held_upgrade_aborted/backed_off")
 	if r.dev.posts() != 3 {
 		t.Errorf("%d requests: the abort starts the seven days again", r.dev.posts())
 	}
@@ -105,11 +105,11 @@ func TestMajor_TheBackOffEndsAfterSevenDays(t *testing.T) {
 func TestMajor_ADiskFullAbortAddsNothingToTheStreak(t *testing.T) {
 	r := hopRig(t, stage0Aborts)
 	r.simulateTime()
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	first := r.state().HopAborts.At
 
 	r.dev.do(func(d *simDevice) { d.hop.stage0 = "diskfull" })
-	r.hopWants(t, ReasonHeldInsufficientSpace, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_insufficient_space/ran_out_of_space", NoteBootEnvironmentMade)
 	if ha := r.state().HopAborts; ha == nil || ha.Streak != 1 || ha.At != first {
 		t.Fatalf("aborts %+v: a full disk leaves the streak as it was", ha)
 	}
@@ -120,11 +120,11 @@ func TestMajor_ADiskFullAbortAddsNothingToTheStreak(t *testing.T) {
 		d.hop.stage0 = "abort"
 	})
 
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if r.streak() != 2 {
 		t.Fatalf("streak %d, want 2: the disk-full attempt in between did not count", r.streak())
 	}
-	r.hopWants(t, ReasonHeldUpgradeAborted)
+	r.hopWants(t, "held_upgrade_aborted/backed_off")
 	if r.dev.posts() != 3 {
 		t.Errorf("%d requests, want 3", r.dev.posts())
 	}
@@ -138,7 +138,7 @@ func TestMajor_AStreakOfAnotherSeriesBacksNothingOff(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if r.dev.posts() != 1 {
 		t.Errorf("%d requests: the streak was another series'", r.dev.posts())
 	}
@@ -153,8 +153,8 @@ func TestMajor_AStreakOfAnotherSeriesBacksNothingOff(t *testing.T) {
 func TestMajor_TheStreakIsClearedByTheOperatorsUnenrollAndEnroll(t *testing.T) {
 	r := hopRig(t, stage0Aborts)
 	r.simulateTime()
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 
 	wantResult(t, r.run(unenrollPayload(TrackFast)), OutcomeSuccess, ReasonUnenrolled)
 	wantResult(t, r.run(enrollPayload(TrackFast)), OutcomeSuccess, ReasonEnrolled)
@@ -162,7 +162,7 @@ func TestMajor_TheStreakIsClearedByTheOperatorsUnenrollAndEnroll(t *testing.T) {
 		t.Fatalf("aborts %+v: the enroll starts the record over", ha)
 	}
 
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if r.dev.posts() != 3 {
 		t.Errorf("%d requests: the removed cause is tried at once", r.dev.posts())
 	}
@@ -174,9 +174,9 @@ func TestMajor_TheStreakIsClearedByTheOperatorsUnenrollAndEnroll(t *testing.T) {
 func TestMajor_AnEnrollForAPinInForceEndsTheBackOff(t *testing.T) {
 	r := hopRig(t, stage0Aborts)
 	r.simulateTime()
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
-	r.hopWants(t, ReasonHeldUpgradeAborted)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/backed_off")
 	if r.dev.posts() != 2 || r.streak() != 2 {
 		t.Fatalf("%d requests, streak %d: the third attempt should have been backed off", r.dev.posts(), r.streak())
 	}
@@ -186,7 +186,7 @@ func TestMajor_AnEnrollForAPinInForceEndsTheBackOff(t *testing.T) {
 		t.Fatalf("aborts %+v: the enroll starts the record over", ha)
 	}
 
-	r.hopWants(t, ReasonHeldUpgradeAborted, NoteBootEnvironmentMade)
+	r.hopWants(t, "held_upgrade_aborted/upgrade_aborted", NoteBootEnvironmentMade)
 	if r.dev.posts() != 3 {
 		t.Errorf("%d requests: the removed cause is tried at once", r.dev.posts())
 	}

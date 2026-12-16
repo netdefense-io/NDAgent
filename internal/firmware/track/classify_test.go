@@ -60,7 +60,7 @@ func TestClassifyHop_TheRowsOfTheTable(t *testing.T) {
 		name   string
 		ev     hopEvidence
 		action hopAction
-		reason string
+		reason Hold
 		abort  bool // counts in the back-off
 		clean  bool // the cache is emptied once every log was read
 		mixed  bool // the landing note
@@ -68,55 +68,55 @@ func TestClassifyHop_TheRowsOfTheTable(t *testing.T) {
 		// Row 4: the disk was full. The lab produced EDQUOT; ENOSPC is matched by its text.
 		{name: "row 4: the fetch ran out of disk (EDQUOT)",
 			ev:     atTheStart(progress("failed, no update found\nDisc quota exceeded\n***DONE***")),
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true},
+			action: hopHold, reason: heldRanOutOfSpace, clean: true},
 		{name: "row 4: the extraction ran out of disk (ENOSPC), the .update.log rewrite lost (71b)",
 			ev: atTheStart(progress("tar: Error exit delayed from previous errors.\nNo space left on device\n***DONE***"),
 				updateLog(after, "")),
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true},
+			action: hopHold, reason: heldRanOutOfSpace, clean: true},
 		{name: "row 4: the text only in the .update.log written after the request",
 			ev:     atTheStart(progress("***DONE***"), updateLog(after, "pkg: No space left on device")),
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true},
+			action: hopHold, reason: heldRanOutOfSpace, clean: true},
 		{name: "row 4: the text only in the .upgrade.log written after the request",
 			ev:     atTheStart(upgradeLog(after, "Disc quota exceeded")),
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true},
+			action: hopHold, reason: heldRanOutOfSpace, clean: true},
 		{name: "row 4: the box restarted, whatever the boot time says",
 			ev:     atTheStart(progress("Disc quota exceeded"), bootMoved),
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true},
+			action: hopHold, reason: heldRanOutOfSpace, clean: true},
 		{name: "row 4: a partial .sets.pending of any size changes nothing",
 			ev:     atTheStart(progress("Disc quota exceeded"), setsPendingLeft),
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true},
+			action: hopHold, reason: heldRanOutOfSpace, clean: true},
 
 		// Row 5: anything else that left the box as it was.
 		{name: "row 5: the script's own abort line",
 			ev:     atTheStart(progress("The upgrade was aborted due to an error.\n***DONE***")),
-			action: hopHold, reason: ReasonHeldUpgradeAborted, abort: true, clean: true},
+			action: hopHold, reason: heldUpgradeAborted, abort: true, clean: true},
 		{name: "row 5: a power cut in the download: the box restarted and no log says anything",
 			ev:     atTheStart(bootMoved),
-			action: hopHold, reason: ReasonHeldUpgradeAborted, abort: true, clean: true},
+			action: hopHold, reason: heldUpgradeAborted, abort: true, clean: true},
 		{name: "row 5: a reset after the extraction, the markers lost, a partial .sets.pending",
 			ev:     atTheStart(bootMoved, setsPendingLeft, updateLog(before, "the previous update")),
-			action: hopHold, reason: ReasonHeldUpgradeAborted, abort: true, clean: true},
+			action: hopHold, reason: heldUpgradeAborted, abort: true, clean: true},
 		{name: "row 5: the refused stage P (wrong architecture) leaves its text in the .upgrade.log",
 			ev: atTheStart(bootMoved, setsPendingLeft,
 				upgradeLog(after, "pkg: wrong architecture: FreeBSD:15:amd64 instead of FreeBSD:14:amd64")),
-			action: hopHold, reason: ReasonHeldUpgradeAborted, abort: true, clean: true},
+			action: hopHold, reason: heldUpgradeAborted, abort: true, clean: true},
 		{name: "row 5: a disk text in an .update.log from before the request is an earlier run's",
 			ev:     atTheStart(updateLog(before, "Disc quota exceeded"), upgradeLog(before, "No space left on device")),
-			action: hopHold, reason: ReasonHeldUpgradeAborted, abort: true, clean: true},
+			action: hopHold, reason: heldUpgradeAborted, abort: true, clean: true},
 		{name: "row 5: a boot time that cannot be read changes nothing when the versions are unchanged",
 			ev:     atTheStart(bootUnknown),
-			action: hopHold, reason: ReasonHeldUpgradeAborted, abort: true, clean: true},
+			action: hopHold, reason: heldUpgradeAborted, abort: true, clean: true},
 		{name: "row 5: the progress log is read even when the logs on disk are not there",
 			ev:     atTheStart(progress("No space left on device")),
-			action: hopHold, reason: ReasonHeldInsufficientSpace, clean: true},
+			action: hopHold, reason: heldRanOutOfSpace, clean: true},
 
 		// Row 6: staged and waiting for a reboot, which will resume it.
 		{name: "row 6: the three markers, the boot time unchanged",
 			ev:     atTheStart(markers(Markers{Kernel: true, Base: true, Pkgs: true})),
-			action: hopHold, reason: ReasonHeldRebootPending},
+			action: hopHold, reason: heldUpgradeStaged},
 		{name: "row 6: one marker left",
 			ev:     atTheStart(markers(Markers{Pkgs: true})),
-			action: hopHold, reason: ReasonHeldRebootPending},
+			action: hopHold, reason: heldUpgradeStaged},
 
 		// Row 3: some at the series, some not, the box restarted.
 		{name: "row 3: the core at the series with the packages marker short of it",
@@ -150,7 +150,7 @@ func TestClassifyHop_TheRowsOfTheTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := classifyHop(tc.ev)
 			if v.action != tc.action || v.reason != tc.reason || v.abort != tc.abort || v.clean != tc.clean || v.mixed != tc.mixed {
-				t.Fatalf("verdict %+v, want action %d reason %q abort %v clean %v mixed %v",
+				t.Fatalf("verdict %+v, want action %d reason %+v abort %v clean %v mixed %v",
 					v, tc.action, tc.reason, tc.abort, tc.clean, tc.mixed)
 			}
 			if tc.action == hopFail && !strings.Contains(v.why, "26.7") {
@@ -167,7 +167,7 @@ func TestClassifyHop_UnchangedMeansEqualToWhatTheJobRecorded(t *testing.T) {
 	if ev.State.Pkgs == ev.State.Core {
 		t.Fatal("the fixture must keep its pkgs marker below the core")
 	}
-	if v := classifyHop(ev); v.reason != ReasonHeldUpgradeAborted {
+	if v := classifyHop(ev); v.reason != heldUpgradeAborted {
 		t.Fatalf("verdict %+v: a pkgs marker below the core is no change", v)
 	}
 	ev.Job.FromPkgs = "26.1.11" // recorded differently from what is read now

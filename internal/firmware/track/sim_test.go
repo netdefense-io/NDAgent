@@ -132,6 +132,7 @@ type simDevice struct {
 	// setting is (a command rewrote the file alone).
 	repoDiverged bool
 	repoErr      error
+	repoBaseErr  error
 
 	// foreignOnUpdate makes the next N update requests find a foreign firmware job
 	// (the GUI's check, OPNsense's cron job, a shell) holding OPNsense's lock: the
@@ -339,6 +340,9 @@ func (d *simDevice) Installed(context.Context) (string, error) {
 func (d *simDevice) RepoBase(context.Context) (RepoBase, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.repoBaseErr != nil {
+		return RepoBase{}, d.repoBaseErr
+	}
 	series := d.series
 	if d.flavour != "" && !d.repoDiverged {
 		if s, _, ok := ParseFlavour(d.flavour); ok {

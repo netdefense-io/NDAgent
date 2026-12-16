@@ -89,7 +89,7 @@ func HandleFirmwareTrack(ctx context.Context, ws *network.WebSocketClient, cmd n
 		if payload.Action == track.ActionUnenroll {
 			return send(NewFailureResult("OPNsense API client not configured (api_key/api_secret missing); the firmware pin was not touched"))
 		}
-		return send(outcomeResult(track.Held(*payload, track.ReasonHeldCheckFailed)))
+		return send(outcomeResult(track.Held(*payload, track.HeldAPINotConfigured)))
 	}
 
 	started := firmwareNow()
@@ -129,7 +129,9 @@ func HandleFirmwareTrack(ctx context.Context, ws *network.WebSocketClient, cmd n
 	// lock held is dropped. The wait is bounded by the task's own expiry.
 	waitCtx, endWait := firmwareWaitContext(ctx, cmd)
 	defer endWait()
+	waited := false
 	release, err := firmware.Acquire(waitCtx, func() {
+		waited = true
 		log.Infow("Another firmware task is running on this device; waiting for it", "task_id", cmd.TaskID)
 		if err := firmwareTrackInProgress(ws, cmd.TaskID, "Waiting for another firmware task on this device to finish..."); err != nil {
 			log.Warnw("Failed to send IN_PROGRESS", "error", err)
@@ -140,7 +142,7 @@ func HandleFirmwareTrack(ctx context.Context, ws *network.WebSocketClient, cmd n
 			log.Infow("Context ended before the FIRMWARE_TRACK task got its turn; leaving it IN_PROGRESS", "task_id", cmd.TaskID)
 			return nil
 		}
-		return send(outcomeResult(track.Held(*payload, track.ReasonHeldFirmwareBusy)))
+		return send(outcomeResult(track.Held(*payload, busyHold(waited))))
 	}
 	defer release()
 	// A context closes its Done channel before it cancels its children, so the
@@ -150,7 +152,7 @@ func HandleFirmwareTrack(ctx context.Context, ws *network.WebSocketClient, cmd n
 		return nil
 	}
 	if firmwareExpired(cmd) {
-		return send(outcomeResult(track.Held(*payload, track.ReasonHeldFirmwareBusy)))
+		return send(outcomeResult(track.Held(*payload, busyHold(waited))))
 	}
 
 	outcome := engine.Execute(ctx, track.Input{
@@ -185,4 +187,15 @@ func outcomeResult(out *track.Outcome) TaskResult {
 		result.Data = map[string]interface{}{track.FailureKey: detail}
 	}
 	return result
+}
+
+// busyHold is the hold of a task whose time ran out before it got the firmware
+// slot: other_task_running when it waited behind another firmware task (or
+// behind the reconciler watching a run, which takes the same slot),
+// no_time_left when it arrived with no time left.
+func busyHold(waited bool) track.Hold {
+	if waited {
+		return track.HeldOtherTaskRunning
+	}
+	return track.HeldNoTimeLeft
 }

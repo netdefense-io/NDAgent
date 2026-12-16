@@ -44,7 +44,7 @@ func TestAdvance_ALateDispatchIsHeldBeforeAnythingIsReadOrChanged(t *testing.T) 
 			if c.held {
 				// The hold is the ordinary step's even for a payload that carries a major:
 				// the step has not chosen the hop.
-				wantOrdinary(t, wantResult(t, out, OutcomeHeld, ReasonHeldLateDispatch))
+				wantOrdinary(t, wantHeld(t, out, "held_late_dispatch/dispatched_late"))
 				if calls := r.dev.Calls()[mark:]; len(calls) != 0 {
 					t.Errorf("calls %v: the hold comes before anything is read or changed", calls)
 				}
@@ -98,7 +98,7 @@ func TestAdvance_AMajorTheHopTableHasNoRowForIsHeldAsTheOrdinaryStep(t *testing.
 	defer func() { hops = saved }()
 	r := hopRig(t)
 	hops = nil // the agent's table has no pair for 26.1
-	wantOrdinary(t, wantResult(t, r.run(hopPayload(approveFinalHotfix)), OutcomeHeld, ReasonHeldUnexpectedPlan))
+	wantOrdinary(t, wantHeld(t, r.run(hopPayload(approveFinalHotfix)), "held_unexpected_plan/no_hop"))
 	if r.dev.posts() != 0 {
 		t.Error("a hop was requested without a row")
 	}
@@ -267,7 +267,7 @@ func TestAdvance_AReleaseThatCannotBeReadWhenAnotherJobsEndIsSeenIsReadAgain(t *
 	out := r.eng.Execute(context.Background(), Input{TaskID: "101", Payload: advancePayload(TrackFast, true, approve573), Started: r.now()})
 	r.checkOutcome(advancePayload(TrackFast, true, approve573), out)
 
-	wantResult(t, out, OutcomeHeld, ReasonHeldFirmwareBusy)
+	wantHeld(t, out, "held_firmware_busy/request_dropped")
 	if r.dev.Flavour() != pinAt573 {
 		t.Errorf("flavour %q: the pin should be back where it was", r.dev.Flavour())
 	}

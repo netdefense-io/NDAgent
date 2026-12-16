@@ -90,7 +90,7 @@ func TestResolve_AnEnrollmentThatDiedAfterTheWriteIsRolledBackAndHeld(t *testing
 		t.Fatal("not resolved")
 	}
 	r.checkOutcome(enrollPayload(TrackFast), out)
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	res := wantHeld(t, out, "held_check_failed/update_not_settled")
 	wantVersions(t, res, "26.7.3_11", "26.7.3_11", "", "")
 	if r.dev.Flavour() != "" || r.state() != nil {
 		t.Errorf("flavour %q, record %+v", r.dev.Flavour(), r.state())
@@ -149,7 +149,7 @@ func TestResolve_AnAdvanceThatDiedBeforeTheRequestIsHeldWithThePinBack(t *testin
 		t.Fatal("not resolved")
 	}
 	r.checkOutcome(advancePayload(TrackFast, true, approve575), out)
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	res := wantHeld(t, out, "held_check_failed/update_not_settled")
 	wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 	if r.dev.Flavour() != prev {
 		t.Errorf("flavour %q", r.dev.Flavour())
@@ -209,7 +209,7 @@ func TestResolve_AnAdvanceThatNeverReachedTheDeviceIsHeldWhenItsTimeIsUp(t *test
 				t.Fatal("not resolved when its time was up")
 			}
 			r.checkOutcome(advancePayload(TrackFast, true, approve575), out)
-			wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+			wantHeld(t, out, "held_check_failed/update_not_settled")
 			if !out.Detail.Empty() {
 				t.Errorf("a hold names no failure: %+v", out.Detail)
 			}
@@ -306,7 +306,7 @@ func TestResolve_AnUpdateThatWasRecordedAndNeverRequestedIsHeldAndThePinComesBac
 		t.Fatal("a request that never reached OPNsense was left waiting for the task's time to run out")
 	}
 	r.checkOutcome(advancePayload(TrackFast, true, approve575), out)
-	res := wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	res := wantHeld(t, out, "held_check_failed/update_not_settled")
 	wantVersions(t, res, "26.7.3_11", "26.7.3_11", "26.7.5", "26.7.3_11")
 	if r.dev.Flavour() != job.PrevFlavour {
 		t.Errorf("flavour %q: the pin should be back where it was", r.dev.Flavour())

@@ -40,49 +40,49 @@ func planAgrees(status *opnapi.FirmwareUpgradeStatus, cat Catalog) error {
 }
 
 // verifyRevision is the gate after the forced check: the catalog the check was
-// made against has to be the revision the dispatch approved. It returns the reason
-// to hold for, "" to go on. A dispatch with no revision for the task's series is
+// made against has to be the revision the dispatch approved. It returns the hold,
+// the zero Hold to go on. A dispatch with no revision for the task's series is
 // not held to one.
-func (e *Engine) verifyRevision(ctx context.Context, o *op, status *opnapi.FirmwareUpgradeStatus) string {
+func (e *Engine) verifyRevision(ctx context.Context, o *op, status *opnapi.FirmwareUpgradeStatus) Hold {
 	want := o.wanted()
 	if want == "" {
-		return ""
+		return Hold{}
 	}
 	cat, err := e.readCatalog(ctx)
 	if err != nil {
 		e.log.Warnw("Cannot read the catalog the check was made against", "error", describeErr(err))
-		return ReasonHeldCheckFailed
+		return heldCatalogUnreadable
 	}
 	if err := planAgrees(status, cat); err != nil {
 		e.log.Warnw("The check does not agree with the catalog on the device", "error", err)
-		return ReasonHeldCheckFailed
+		return heldPlanNotInCatalog
 	}
 	o.revision = cat.Fingerprint
 	if cat.Fingerprint != want {
 		e.log.Infow("The folder holds another revision than the one approved", "approved", want, "found", cat.Fingerprint)
-		return ReasonHeldRevisionMismatch
+		return heldRevisionMismatch
 	}
-	return ""
+	return Hold{}
 }
 
 // reverifyRevision is the same read right before the update is requested: a folder
 // rewritten since the check is not applied.
-func (e *Engine) reverifyRevision(ctx context.Context, o *op) string {
+func (e *Engine) reverifyRevision(ctx context.Context, o *op) Hold {
 	want := o.wanted()
 	if want == "" {
-		return ""
+		return Hold{}
 	}
 	cat, err := e.readCatalog(ctx)
 	if err != nil {
 		e.log.Warnw("Cannot read the catalog before the update", "error", describeErr(err))
-		return ReasonHeldCheckFailed
+		return heldCatalogUnreadable
 	}
 	if cat.Fingerprint != want {
 		o.revision = cat.Fingerprint
 		e.log.Infow("The folder was rewritten since the check; not updating", "approved", want, "found", cat.Fingerprint)
-		return ReasonHeldRevisionMismatch
+		return heldRevisionMismatch
 	}
-	return ""
+	return Hold{}
 }
 
 // recheckRevision is reverifyRevision at the last moment before a request: after
@@ -94,14 +94,14 @@ func (e *Engine) recheckRevision(ctx context.Context, o *op, meta *firmware.Meta
 	if o.kind != "" {
 		return nil
 	}
-	reason := e.reverifyRevision(ctx, o)
-	if reason == "" {
+	h := e.reverifyRevision(ctx, o)
+	if h.Reason == "" {
 		return nil
 	}
 	if ctx.Err() != nil {
 		return aborted()
 	}
-	return e.nothingStarted(ctx, o, meta, prev, next, reason)
+	return e.nothingStarted(ctx, o, meta, prev, next, h)
 }
 
 // readAppliedRevision records the revision the catalog holds once the update has

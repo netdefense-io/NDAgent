@@ -103,30 +103,30 @@ func TestEnroll_HoldsInsteadOfPinning(t *testing.T) {
 		reason string
 		writes int // writes the device saw: a hold before the pin writes nothing
 	}{
-		"a subscription":              {func(d *simDevice) { d.subscription = true }, ReasonHeldUnsupportedEdition, 0},
-		"a release type of its own":   {func(d *simDevice) { d.typ = "business" }, ReasonHeldUnsupportedEdition, 0},
-		"a flavour of the operator's": {func(d *simDevice) { d.flavour = "25.7/MINT/25.7.11/latest" }, ReasonHeldCustomFlavour, 0},
+		"a subscription":              {func(d *simDevice) { d.subscription = true }, "held_unsupported_edition", 0},
+		"a release type of its own":   {func(d *simDevice) { d.typ = "business" }, "held_unsupported_edition", 0},
+		"a flavour of the operator's": {func(d *simDevice) { d.flavour = "25.7/MINT/25.7.11/latest" }, "held_custom_flavour", 0},
 		"a release folder the mirror lacks": {func(d *simDevice) {
 			delete(d.folders, "26.7.3")
 			d.latest = d.folders["26.7.5"]
-		}, ReasonHeldReleaseFolderMissing, 0},
-		"a mirror that cannot be asked":   {func(d *simDevice) { d.unreachable = true }, ReasonHeldCheckFailed, 0},
-		"a folder that answers a failure": {func(d *simDevice) { d.probeErr = map[string]bool{"26.7.3": true} }, ReasonHeldCheckFailed, 0},
+		}, "held_release_folder_missing/folder_missing", 0},
+		"a mirror that cannot be asked":   {func(d *simDevice) { d.unreachable = true }, "held_check_failed/mirror_unreachable", 0},
+		"a folder that answers a failure": {func(d *simDevice) { d.probeErr = map[string]bool{"26.7.3": true} }, "held_check_failed/mirror_unreachable", 0},
 		"an aux repository without the aux folder": {func(d *simDevice) {
 			d.aux = true
 			d.auxFolders = map[string]bool{}
-		}, ReasonHeldReleaseFolderMissing, 0},
-		"a backend that stays busy":                    {func(d *simDevice) { d.alwaysBusy = true }, ReasonHeldFirmwareBusy, 0},
-		"settings that cannot be read":                 {func(d *simDevice) { d.settingsErr = errSim }, ReasonHeldCheckFailed, 0},
-		"an installed release that cannot be read":     {func(d *simDevice) { d.installedErr = errSim }, ReasonHeldCheckFailed, 0},
-		"an installed release that is no release name": {func(d *simDevice) { d.core = "27.1.a" }, ReasonHeldCheckFailed, 0},
+		}, "held_release_folder_missing/folder_missing", 0},
+		"a backend that stays busy":                    {func(d *simDevice) { d.alwaysBusy = true }, "held_firmware_busy/backend_busy", 0},
+		"settings that cannot be read":                 {func(d *simDevice) { d.settingsErr = errSim }, "held_check_failed/settings_unreadable", 0},
+		"an installed release that cannot be read":     {func(d *simDevice) { d.installedErr = errSim }, "held_check_failed/installed_release_unreadable", 0},
+		"an installed release that is no release name": {func(d *simDevice) { d.core = "27.1.a" }, "held_check_failed/installed_release_unreadable", 0},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, tc.tweak)
 			before := r.dev.Flavour()
 			out := r.run(enrollPayload(TrackFast))
-			res := wantResult(t, out, OutcomeHeld, tc.reason)
+			res := wantHeld(t, out, tc.reason)
 			if res.PinnedVersion != "" {
 				t.Errorf("a hold during enroll leaves the device unpinned; the result names a pin %q", res.PinnedVersion)
 			}
@@ -150,21 +150,21 @@ func TestEnroll_APlanThatShowsMoreThanAHotfixIsRolledBack(t *testing.T) {
 		tweak  func(*simDevice)
 		reason string
 	}{
-		"a downgrade":   {func(d *simDevice) { d.extraDowngrade = true }, ReasonHeldDowngradeRisk},
-		"a new package": {func(d *simDevice) { d.extraNew = true }, ReasonHeldUnexpectedPlan},
+		"a downgrade":   {func(d *simDevice) { d.extraDowngrade = true }, "held_downgrade_risk"},
+		"a new package": {func(d *simDevice) { d.extraNew = true }, "held_unexpected_plan/packages_added_or_removed"},
 		"pending sets": {func(d *simDevice) {
 			d.sets = "26.7.2" // base and kernel behind the packages: a mixed state
-		}, ReasonHeldRebootPending},
+		}, "held_reboot_pending/sets_pending"},
 		"a release beyond the installed one": {func(d *simDevice) {
 			d.folders["26.7.3"] = simCatalog{core: "26.7.4_1", update: "26.7.4"}
-		}, ReasonHeldUnexpectedPlan},
-		"a check that cannot use the mirror": {func(d *simDevice) { d.checkFailsAs = "repository" }, ReasonHeldCheckFailed},
+		}, "held_unexpected_plan/release_beyond_installed"},
+		"a check that cannot use the mirror": {func(d *simDevice) { d.checkFailsAs = "repository" }, "held_check_failed/firmware_check_unusable"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, tc.tweak)
 			out := r.run(enrollPayload(TrackFast))
-			wantResult(t, out, OutcomeHeld, tc.reason)
+			wantHeld(t, out, tc.reason)
 
 			// It was pinned for the check and put back by compare-and-swap.
 			if got := r.dev.writes(); !equal(got, []string{"26.7/MINT/26.7.3/latest", ""}) {
@@ -240,7 +240,7 @@ func TestEnroll_AWriteThatErrorsButTookEffectIsJudgedByTheReadBack(t *testing.T)
 func TestEnroll_AFailedWriteIsRolledBackAndHeld(t *testing.T) {
 	r := newRig(t, func(d *simDevice) { d.setErr = errSim })
 	out := r.run(enrollPayload(TrackFast))
-	wantResult(t, out, OutcomeHeld, ReasonHeldCheckFailed)
+	wantHeld(t, out, "held_check_failed/flavour_write_failed")
 	if r.dev.Flavour() != "" {
 		t.Errorf("flavour %q", r.dev.Flavour())
 	}
