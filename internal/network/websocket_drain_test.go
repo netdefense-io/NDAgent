@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -448,5 +451,194 @@ func TestReceiveCommands_CarriesTheSignedExpiryToTheHandler(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the dispatched command never reached its handler")
+	}
+}
+
+// The broker's pings are answered while the connect-time drain runs, before the
+// command loop starts: replaying a large stored response can take minutes on a
+// slow uplink, longer than the broker waits for a pong. A command the broker
+// sends meanwhile is handled once the loop starts.
+func TestConnect_PingsAreAnsweredDuringTheDrain(t *testing.T) {
+	b := testbroker.New(t)
+	w, _ := newDrainClient(t, b)
+	handled := make(chan Command, 1)
+	w.dispatcher.RegisterHandler(TaskTypePing, func(ctx context.Context, ws *WebSocketClient, cmd Command) error {
+		handled <- cmd
+		return nil
+	})
+	answered := make(chan bool, 1)
+	w.SetPreDrainHook(func(ctx context.Context) {
+		until := func(cond func() bool) bool {
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				if cond() {
+					return true
+				}
+			}
+			return false
+		}
+		if !until(func() bool { return b.Connections() >= 1 }) {
+			answered <- false
+			return
+		}
+		if err := b.Ping(); err != nil {
+			t.Errorf("ping: %v", err)
+		}
+		if err := b.Dispatch(testbroker.Dispatch{DeviceUUID: w.cfg.DeviceUUID, TaskID: 301, Seq: 1, TaskType: TaskTypePing,
+			Payload: map[string]interface{}{}, Exp: time.Now().Add(15 * time.Minute)}); err != nil {
+			t.Errorf("dispatch: %v", err)
+		}
+		answered <- until(func() bool { return b.Pongs() >= 1 })
+	})
+	connectOnce(t, w)
+	if !<-answered {
+		t.Fatal("the ping went unanswered during the drain")
+	}
+	select {
+	case cmd := <-handled:
+		if cmd.TaskID != "301" {
+			t.Errorf("command = %+v", cmd)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command sent during the drain never reached its handler")
+	}
+	// The first heartbeat's send must be over before the connection ends, or it
+	// logs a failed send into the next test's capture.
+	b.WaitForHeartbeats(1, 5*time.Second)
+}
+
+// A send holds the connection's lock for its whole write, which takes minutes
+// for a large response on a slow uplink: the broker's pings are answered
+// meanwhile, also after a command arrived during it.
+func TestConnect_PingsAreAnsweredWhileASendHoldsTheConnection(t *testing.T) {
+	b := testbroker.New(t)
+	w, _ := newDrainClient(t, b)
+	handled := make(chan struct{}, 1)
+	w.dispatcher.RegisterHandler(TaskTypePing, func(ctx context.Context, ws *WebSocketClient, cmd Command) error {
+		handled <- struct{}{}
+		return nil
+	})
+	connectOnce(t, w)
+	b.WaitForHeartbeats(1, 5*time.Second)
+
+	w.mu.Lock() // what SendJSON holds while it writes
+	err := b.Dispatch(testbroker.Dispatch{DeviceUUID: w.cfg.DeviceUUID, TaskID: 302, Seq: 1, TaskType: TaskTypePing,
+		Payload: map[string]interface{}{}, Exp: time.Now().Add(15 * time.Minute)})
+	if err == nil {
+		select {
+		case <-handled:
+		case <-time.After(5 * time.Second):
+			w.mu.Unlock()
+			t.Fatal("the command sent while a send held the connection never reached its handler")
+		}
+		err = b.Ping()
+	}
+	answered := false
+	for deadline := time.Now().Add(5 * time.Second); !answered && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		answered = b.Pongs() >= 1
+	}
+	w.mu.Unlock()
+	if err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	if !answered {
+		t.Fatal("the ping went unanswered while a send held the connection")
+	}
+}
+
+// A revocation the broker sends while commands wait in the reader's queue is
+// what the connection's end reports, also when a send fails on the closed
+// connection before the command loop reaches the close.
+func TestConnect_ARevocationDuringTheDrainIsStillARefusal(t *testing.T) {
+	b := testbroker.New(t)
+	w, _ := newDrainClient(t, b)
+	w.dispatcher.RegisterHandler(TaskTypePing, func(ctx context.Context, ws *WebSocketClient, cmd Command) error { return nil })
+	// The command loop is not waited for when the connection ends: it stops at
+	// its next read, after the command it is on, which records its sequence in
+	// the state file of a temporary directory.
+	t.Cleanup(func() { time.Sleep(200 * time.Millisecond) })
+	w.SetPreDrainHook(func(ctx context.Context) {
+		for deadline := time.Now().Add(5 * time.Second); b.Connections() < 1 && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		for i := int64(1); i <= 40; i++ {
+			if err := b.Dispatch(testbroker.Dispatch{DeviceUUID: w.cfg.DeviceUUID, TaskID: 400 + i, Seq: uint64(i), TaskType: TaskTypePing,
+				Payload: map[string]interface{}{}, Exp: time.Now().Add(15 * time.Minute)}); err != nil {
+				t.Errorf("dispatch: %v", err)
+			}
+		}
+		if err := b.Close(closeCodeDeviceRevoked, deviceRevokedReasonPrefix+" deleted"); err != nil {
+			t.Errorf("close: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond) // the close is read and echoed
+	})
+
+	errc := make(chan error, 1)
+	go func() { errc <- w.connect(context.Background()) }()
+	select {
+	case err := <-errc:
+		if _, permanent := classifyPermanentRefusal(err); !permanent {
+			t.Fatalf("connect ended with %v, want the revocation", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("connect did not end")
+	}
+}
+
+// A pong that waits longer than gorilla's own 1 s for the write lock, held by
+// a fragment of a large message the broker is slow to take, is still sent.
+func TestConnect_APongWaitsForAStalledFragment(t *testing.T) {
+	b := testbroker.New(t)
+	w, _ := newDrainClient(t, b)
+	connectOnce(t, w)
+	b.WaitForHeartbeats(1, 5*time.Second)
+
+	b.PauseReading()
+	if err := w.SendJSON(map[string]string{"type": "noop"}); err != nil {
+		t.Fatal(err)
+	}
+	b.WaitFor("reading to pause", 5*time.Second, b.ReadingPaused)
+
+	sent := make(chan error, 1)
+	go func() { sent <- w.SendJSON(map[string]string{"type": "noop", "fill": strings.Repeat("A", 64<<20)}) }()
+	time.Sleep(500 * time.Millisecond) // the socket buffers fill and a fragment's write blocks
+	if err := b.Ping(); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	time.Sleep(2 * time.Second) // past gorilla's 1 s
+	b.ResumeReading()
+
+	if err := <-sent; err != nil {
+		t.Fatalf("the large send: %v", err)
+	}
+	b.WaitFor("the pong", 10*time.Second, func() bool { return b.Pongs() >= 1 })
+}
+
+// The broker's connection has its send buffer capped, so a pong waits behind
+// at most sendBufferCap. Linux reports twice the value set.
+func TestConnect_TheSendBufferIsCapped(t *testing.T) {
+	b := testbroker.New(t)
+	w, _ := newDrainClient(t, b)
+	connectOnce(t, w)
+	b.WaitForHeartbeats(1, 5*time.Second)
+
+	w.mu.Lock()
+	tcp, ok := w.conn.NetConn().(*net.TCPConn)
+	w.mu.Unlock()
+	if !ok {
+		t.Fatal("the connection is not TCP")
+	}
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var size int
+	var sockErr error
+	if err := raw.Control(func(fd uintptr) {
+		size, sockErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF)
+	}); err != nil || sockErr != nil {
+		t.Fatalf("read SO_SNDBUF: %v %v", err, sockErr)
+	}
+	if size < 256<<10 || size > 512<<10 {
+		t.Errorf("SO_SNDBUF = %d, want 256 KiB (512 KiB as Linux reports it)", size)
 	}
 }

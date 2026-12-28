@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,6 +51,9 @@ type Broker struct {
 	auths       []json.RawMessage
 	heartbeats  []json.RawMessage
 	responses   []TaskResponse
+	pongs       int
+	paused      chan struct{} // set while reading is paused; closed to resume
+	parked      bool
 }
 
 // New starts a broker that stops with the test.
@@ -89,6 +93,12 @@ func (b *Broker) serve(conn *websocket.Conn) {
 	if err := conn.WriteJSON(map[string]string{"status": "authenticated"}); err != nil {
 		return
 	}
+	conn.SetPongHandler(func(string) error {
+		b.mu.Lock()
+		b.pongs++
+		b.mu.Unlock()
+		return nil
+	})
 	b.mu.Lock()
 	b.conn = conn
 	b.connections++
@@ -96,6 +106,13 @@ func (b *Broker) serve(conn *websocket.Conn) {
 	b.mu.Unlock()
 
 	for {
+		b.mu.Lock()
+		paused := b.paused
+		b.parked = paused != nil
+		b.mu.Unlock()
+		if paused != nil {
+			<-paused
+		}
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -154,6 +171,63 @@ func (b *Broker) Drop() {
 	if conn != nil {
 		conn.Close()
 	}
+}
+
+// Ping sends a ping on the current connection.
+func (b *Broker) Ping() error {
+	b.mu.Lock()
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil {
+		return errors.New("no connection")
+	}
+	return conn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(time.Second))
+}
+
+// Close sends a close frame with code and reason on the current connection.
+func (b *Broker) Close(code int, reason string) error {
+	b.mu.Lock()
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil {
+		return errors.New("no connection")
+	}
+	return conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+}
+
+// PauseReading stops reading after the message being read, so the agent's
+// writes back up; ReadingPaused reports when it took effect.
+func (b *Broker) PauseReading() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.paused == nil {
+		b.paused = make(chan struct{})
+	}
+}
+
+// ReadingPaused reports whether reading stopped.
+func (b *Broker) ReadingPaused() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.parked
+}
+
+// ResumeReading reads again.
+func (b *Broker) ResumeReading() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.paused != nil {
+		close(b.paused)
+		b.paused = nil
+		b.parked = false
+	}
+}
+
+// Pongs is how many pongs the agent has sent.
+func (b *Broker) Pongs() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pongs
 }
 
 // Connections is how many connections have authenticated so far.

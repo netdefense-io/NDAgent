@@ -92,12 +92,12 @@ func configOfSize(n int) string {
 // A backup whose response the broker could not read fails here, naming the
 // file's size, instead of dropping the connection (#174).
 func TestBackupConfig_AConfigTooLargeForTheControlPlaneFails(t *testing.T) {
-	content := configOfSize(500 * 1024)
+	content := configOfSize(4000 * 1024)
 	result := backupConfig(context.Background(), writeBackupConfigXML(t, content), "passphrase")
 	if result.Success {
-		t.Fatal("a 500 KiB config.xml cannot be delivered, want a failure")
+		t.Fatal("a 4000 KiB config.xml cannot be delivered, want a failure")
 	}
-	for _, want := range []string{"config.xml is 512000 bytes", "1048576-byte limit", "about 425 KiB"} {
+	for _, want := range []string{"config.xml is 4096000 bytes", "8388608-byte limit", "about 3402 KiB"} {
 		if !strings.Contains(result.Message, want) {
 			t.Errorf("message %q lacks %q", result.Message, want)
 		}

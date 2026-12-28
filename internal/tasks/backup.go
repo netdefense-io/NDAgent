@@ -120,4 +120,4 @@ func backupConfig(ctx context.Context, configPath, encryptionKey string) TaskRes
 
 // maxBackupConfigKiB is about the largest config.xml whose backup fits in
 // network.MaxTaskResponseFrame: the response is about 2.41 times the file.
-const maxBackupConfigKiB = 425
+const maxBackupConfigKiB = 3402

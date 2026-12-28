@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -234,6 +236,11 @@ type WebSocketClient struct {
 	// mu.
 	authenticated bool
 
+	// inbound carries what the connection's reader read, from authentication
+	// until the connection ends; nil while not connected. Not behind mu, which
+	// a send holds for its whole write, so a read never waits for a write.
+	inbound atomic.Pointer[inboundReader]
+
 	// drainMu makes the drain's replay of undelivered rows and a task being
 	// resolved and sent by CompleteInProgressTask mutually exclusive, so a row
 	// that just turned terminal is sent by exactly one of them.
@@ -372,6 +379,30 @@ func (w *WebSocketClient) Run(ctx context.Context) error {
 	}
 }
 
+// sendBufferCap caps the socket's send buffer, which a pong waits behind: at
+// the broker's floor of 8 KiB/s (sendWriteMinRate) 256 KiB is 32 s, inside
+// NDBroker's 120 s ping timeout (WS_PING_TIMEOUT_SECONDS). The kernel would
+// otherwise grow the buffer (FreeBSD up to net.inet.tcp.sendbuf_max, 2 MiB by
+// default: over 4 minutes at that rate). A change to it, to sendWriteMinRate or
+// to the broker's ping timeout needs the others checked.
+const sendBufferCap = 256 << 10
+
+// dialCappedSendBuffer dials the broker's TCP connection with its send buffer
+// capped at sendBufferCap. A cap the kernel refuses is logged and the
+// connection kept.
+func dialCappedSendBuffer(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		if err := tcp.SetWriteBuffer(sendBufferCap); err != nil {
+			logging.Named("websocket").Warnw("Could not cap the socket's send buffer", "error", err)
+		}
+	}
+	return conn, nil
+}
+
 // connect establishes a WebSocket connection and runs the communication loop.
 func (w *WebSocketClient) connect(ctx context.Context) error {
 	log := logging.Named("websocket")
@@ -381,6 +412,7 @@ func (w *WebSocketClient) connect(ctx context.Context) error {
 	dialer := websocket.Dialer{
 		TLSClientConfig:  tlsConfig,
 		HandshakeTimeout: 30 * time.Second,
+		NetDialContext:   dialCappedSendBuffer,
 	}
 
 	log.Infow("Connecting to WebSocket server",
@@ -411,6 +443,7 @@ func (w *WebSocketClient) connect(ctx context.Context) error {
 		}
 		w.mu.Lock()
 		w.conn = nil
+		w.inbound.Store(nil)
 		wasAuthenticated := w.authenticated
 		w.authenticated = false
 		obs := w.observer
@@ -434,6 +467,9 @@ func (w *WebSocketClient) connect(ctx context.Context) error {
 		return fmt.Errorf("authentication failed: %w", err)
 	}
 
+	in := startInboundReader(conn)
+	defer close(in.stop)
+	w.inbound.Store(in)
 	w.mu.Lock()
 	w.authenticated = true
 	obs := w.observer
@@ -450,11 +486,20 @@ func (w *WebSocketClient) connect(ctx context.Context) error {
 	w.reconcileAndDrain(ctx)
 
 	// Run communication loop
-	return w.runCommunicationLoop(ctx)
+	err = w.runCommunicationLoop(ctx)
+	// The broker's close frame says why the connection ended (a refusal is
+	// classified from it); a loop goroutine may fail first on the closed
+	// connection while the command loop still works through queued commands.
+	if peerClose := in.peerClose(); peerClose != nil && ctx.Err() == nil {
+		return peerClose
+	}
+	return err
 }
 
 // preDrainHookTimeout and drainTimeout bound the two halves of the connect-time
-// sequence.
+// sequence. drainTimeout is checked between rows: one row's send is bounded by
+// its own write deadline (sendWriteTimeout), up to about 17.5 minutes for a
+// full frame.
 const (
 	preDrainHookTimeout = 15 * time.Second
 	drainTimeout        = 30 * time.Second
@@ -712,12 +757,20 @@ func (w *WebSocketClient) runHealthMonitor(ctx context.Context) error {
 }
 
 // A message's write, which holds the connection's lock, gets sendWriteFloor
-// plus the time it takes at sendWriteMinRate: a 1 MiB frame (the broker's
-// limit) gets about 2.5 minutes, enough for a 64 kbit/s link. A write that
-// cannot finish in that time is on a dead connection: gorilla/websocket fails
-// every later write on it, and the heartbeat's failure reconnects. A deadline
-// a slow link could not meet would fail the same large response at every
-// connect, since the drain sends it again first.
+// plus the time it takes at sendWriteMinRate: an 8 MiB frame (the broker's
+// limit) gets about 17.5 minutes, enough for a 64 kbit/s link. NDBroker's
+// device idle timeout is derived from the same limit and rate
+// (DEVICE_MIN_UPLINK_BYTES_PER_SECOND; a test there keeps this deadline under
+// it), so a change to sendWriteFloor, sendWriteMinRate or MaxTaskResponseFrame
+// needs the matching broker change. The message goes out in fragments of the
+// dialer's default 4 KiB write buffer, and the connection's reader
+// (inboundReader) writes the pong to a broker ping between them; a larger
+// buffer would hold the pong behind it. The pong still waits behind what the
+// kernel's send buffer holds, which sendBufferCap bounds. A write that cannot finish in its time is on a dead
+// connection: gorilla/websocket fails every later write on it, and the
+// heartbeat's failure reconnects. A deadline a slow link could not meet would
+// fail the same large response at every connect, since the drain sends it
+// again first.
 var (
 	sendWriteFloor   = 30 * time.Second
 	sendWriteMinRate = 8 << 10 // bytes per second
@@ -750,17 +803,104 @@ func (w *WebSocketClient) SendJSON(v interface{}) error {
 	return w.conn.WriteMessage(websocket.TextMessage, data)
 }
 
-// ReadMessage reads a message from the WebSocket connection.
+// ReadMessage returns the next message the connection's reader read. After the
+// read error that ends the connection it blocks until the connection is torn
+// down, so a caller stops at the first error.
 func (w *WebSocketClient) ReadMessage() (messageType int, p []byte, err error) {
-	w.mu.Lock()
-	conn := w.conn
-	w.mu.Unlock()
-
-	if conn == nil {
+	in := w.inbound.Load()
+	if in == nil {
 		return 0, nil, fmt.Errorf("websocket not connected")
 	}
+	select {
+	case m := <-in.messages:
+		// A command still queued when the connection ended is not handed out.
+		select {
+		case <-in.stop:
+			return 0, nil, errConnectionEnded
+		default:
+		}
+		return m.messageType, m.data, m.err
+	case <-in.stop:
+		return 0, nil, errConnectionEnded
+	}
+}
 
-	return conn.ReadMessage()
+var errConnectionEnded = errors.New("websocket connection ended")
+
+// inboundQueue is how many messages the reader holds for the command loop. A
+// full queue stops the reading, and so the pongs, until the loop takes one.
+const inboundQueue = 64
+
+// inboundReader reads the connection from authentication on, so that the
+// broker's pings are answered (gorilla answers a ping from inside a read) while
+// the connect-time drain replays stored responses, which can take minutes on a
+// slow uplink, before the command loop starts. Commands read meanwhile wait in
+// messages for the loop.
+type inboundReader struct {
+	messages chan inboundMessage
+	stop     chan struct{}
+
+	mu    sync.Mutex
+	close *websocket.CloseError // the broker's close frame, once it came
+}
+
+func (in *inboundReader) peerClose() error {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.close == nil {
+		return nil
+	}
+	return in.close
+}
+
+type inboundMessage struct {
+	messageType int
+	data        []byte
+	err         error
+}
+
+// startInboundReader starts the connection's only reader. It ends at the read
+// error that follows the connection's close, or when stop is closed.
+func startInboundReader(conn *websocket.Conn) *inboundReader {
+	in := &inboundReader{messages: make(chan inboundMessage, inboundQueue), stop: make(chan struct{})}
+	// gorilla's own ping handler gives the pong 1 s: on a slow uplink a pong
+	// waiting for a fragment's write is dropped, and one whose write blocks
+	// that long on a full send buffer fails every later write, the large one
+	// under way included. The pong gets the floor of a message's write instead.
+	conn.SetPingHandler(func(data string) error {
+		err := conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(sendWriteFloor))
+		var netErr net.Error
+		if err == websocket.ErrCloseSent || (errors.As(err, &netErr) && netErr.Timeout()) {
+			// The pong is dropped: it waited too long for the write lock, and the
+			// connection stays usable, or its write timed out, and the next send
+			// fails and reconnects.
+			return nil
+		}
+		return err
+	})
+	// The broker's close frame is recorded before gorilla echoes it, so before
+	// any write can fail on it.
+	echo := conn.CloseHandler()
+	conn.SetCloseHandler(func(code int, text string) error {
+		in.mu.Lock()
+		in.close = &websocket.CloseError{Code: code, Text: text}
+		in.mu.Unlock()
+		return echo(code, text)
+	})
+	go func() {
+		for {
+			mt, data, err := conn.ReadMessage()
+			select {
+			case in.messages <- inboundMessage{mt, data, err}:
+			case <-in.stop:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return in
 }
 
 // buildTaskResponseInner assembles the inner response object that becomes

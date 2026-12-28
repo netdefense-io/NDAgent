@@ -19,7 +19,7 @@ func TestFrameSizeForBoundsTheRealFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []int{0, 1, 100, 10000, 700000} {
+	for _, n := range []int{0, 1, 100, 10000, 700000, 6 << 20} {
 		payload := []byte(strings.Repeat("a", n))
 		env, err := signing.BuildResponseEnvelope(priv, signing.KidFromPubkey(pub), math.MaxInt64,
 			"3a1e88a3-0000-4000-8000-0000000000aa", payload, math.MaxInt64, math.MaxInt64)
@@ -41,6 +41,29 @@ func TestFrameSizeForBoundsTheRealFrame(t *testing.T) {
 
 func bigContent() map[string]interface{} {
 	return map[string]interface{}{"content": strings.Repeat("A", MaxTaskResponseFrame)}
+}
+
+// A result well over 1 MiB and under the limit goes out whole.
+func TestSendTaskResponse_AResultUnderTheLimitIsDeliveredWhole(t *testing.T) {
+	b := testbroker.New(t)
+	w, store := newDrainClient(t, b)
+	connectOnce(t, w)
+	b.WaitForHeartbeats(1, 5*time.Second)
+	_ = store.Begin("105", TaskTypeBackup, taskstore.LifecycleSynchronous)
+
+	content := strings.Repeat("A", 5<<20) // a frame of about 6.7 MiB
+	if err := w.SendTaskResponse("105", TaskStatusCompleted, "Backup completed successfully", map[string]interface{}{"content": content}); err != nil {
+		t.Fatal(err)
+	}
+	b.WaitFor("the response", 30*time.Second, func() bool { return len(b.TaskResponses()) >= 1 })
+	got := b.TaskResponses()
+	if len(got) != 1 || got[0].Status != "COMPLETED" {
+		t.Fatalf("task responses = %+v", got)
+	}
+	var delivered string
+	if err := json.Unmarshal(got[0].Inner["content"], &delivered); err != nil || delivered != content {
+		t.Errorf("content: %d bytes delivered (err %v), want %d", len(delivered), err, len(content))
+	}
 }
 
 func TestSendTaskResponse_AResultTooLargeForTheBrokerIsAnsweredFailed(t *testing.T) {

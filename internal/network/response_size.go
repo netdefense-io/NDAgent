@@ -10,7 +10,9 @@ import (
 
 // MaxTaskResponseFrame is the largest message NDBroker reads (its ws_max_size).
 // A larger one makes it close the connection (1009) with nothing recorded.
-const MaxTaskResponseFrame = 1 << 20
+// NDBroker's WS_MAX_SIZE_BYTES and its device idle timeout (see
+// sendWriteTimeout) must be raised, and released, before this is.
+const MaxTaskResponseFrame = 8 << 20
 
 const (
 	// taskResponseEnvelopeOverhead bounds what the COSE_Sign1 envelope adds to

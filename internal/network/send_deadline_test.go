@@ -90,8 +90,8 @@ func TestSendJSON_AWriteToAPeerThatDoesNotReadEndsAtTheDeadline(t *testing.T) {
 }
 
 func TestSendWriteTimeout_GivesAFullFrameTimeOnASlowLink(t *testing.T) {
-	// 64 kbit/s is 8 KiB/s: a 1 MiB frame needs 128 s on the wire.
-	if got := sendWriteTimeout(MaxTaskResponseFrame); got < 128*time.Second {
+	// 64 kbit/s is 8 KiB/s: an 8 MiB frame needs 1024 s on the wire.
+	if got := sendWriteTimeout(MaxTaskResponseFrame); got < 1024*time.Second {
 		t.Errorf("a full frame gets %s", got)
 	}
 	if got := sendWriteTimeout(200); got < sendWriteFloor || got > sendWriteFloor+time.Second {
